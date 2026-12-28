@@ -29,6 +29,7 @@ export type PlanModuleKey = keyof PlanModules;
 export interface RucPlanConfig {
   planId: PlanId;
   estadoPago: SubscriptionStatus;
+  fechaActivacion?: string;
   fechaVencimiento?: string;
   fechaFinPrueba?: string;
   tarifaMensual?: number;
@@ -268,6 +269,7 @@ export interface ResolvedPlan {
   estadoPago: SubscriptionStatus;
   cicloFacturacion: BillingCycle;
   tarifaMensual: number;
+  fechaActivacion?: string;
   fechaVencimiento?: string;
   fechaFinPrueba?: string;
   diasRestantesPrueba?: number;
@@ -299,8 +301,16 @@ export function isValidBillingCycle(value: unknown): value is BillingCycle {
   return value === 'MENSUAL' || value === 'ANUAL';
 }
 
-export function computeFutureDateISO(daysFromNow: number): string {
-  const d = new Date();
+export function todayISODate(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+export function computeFutureDateISO(daysFromNow: number, baseIso?: string): string {
+  const cleanBase = typeof baseIso === 'string' && /^\d{4}-\d{2}-\d{2}/.test(baseIso.trim())
+    ? `${baseIso.trim().slice(0, 10)}T00:00:00.000Z`
+    : undefined;
+  const parsed = cleanBase ? new Date(cleanBase) : new Date();
+  const d = Number.isNaN(parsed.getTime()) ? new Date() : parsed;
   d.setUTCDate(d.getUTCDate() + Math.max(0, Math.round(daysFromNow)));
   return d.toISOString().slice(0, 10);
 }
@@ -433,10 +443,10 @@ export function resolveEffectivePlan(issuer: Partial<IssuerConfig> | null | unde
   const rawStatus: SubscriptionStatus = isValidSubscriptionStatus(cfg.estadoPago)
     ? cfg.estadoPago
     : 'ACTIVO';
-  const diasRestantesPrueba =
-    rawStatus === 'PRUEBA' ? computeTrialDaysRemaining(cfg.fechaFinPrueba) : undefined;
+  const isTrial = rawStatus === 'PRUEBA';
+  const diasRestantesPrueba = isTrial ? computeTrialDaysRemaining(cfg.fechaFinPrueba) : undefined;
   const pruebaExpirada =
-    rawStatus === 'PRUEBA' && diasRestantesPrueba !== undefined && diasRestantesPrueba <= 0;
+    isTrial && diasRestantesPrueba !== undefined && diasRestantesPrueba <= 0;
   const effectiveStatus: SubscriptionStatus = pruebaExpirada ? 'SUSPENDIDO' : rawStatus;
   const effectiveMotivo = pruebaExpirada
     ? `Tu periodo de prueba de ${TRIAL_DAYS_DEFAULT} días ha finalizado. Sube tu comprobante de pago para habilitar el sistema.`
@@ -457,8 +467,9 @@ export function resolveEffectivePlan(issuer: Partial<IssuerConfig> | null | unde
     estadoPago: effectiveStatus,
     cicloFacturacion,
     tarifaMensual: managedByAccountant ? 0 : tarifaMensual,
+    ...(!isTrial && cfg.fechaActivacion ? { fechaActivacion: cfg.fechaActivacion } : {}),
     fechaVencimiento: cfg.fechaVencimiento,
-    fechaFinPrueba: cfg.fechaFinPrueba,
+    fechaFinPrueba: isTrial ? cfg.fechaFinPrueba : undefined,
     diasRestantesPrueba,
     pruebaExpirada,
     motivoSuspension: effectiveMotivo,

@@ -729,6 +729,7 @@ export interface PortfolioPlanSummary {
   estadoPago: import('../types/plans').SubscriptionStatus;
   cicloFacturacion?: import('../types/plans').BillingCycle;
   tarifaMensual: number;
+  fechaActivacion?: string;
   fechaVencimiento?: string;
   fechaFinPrueba?: string;
   diasRestantesPrueba?: number;

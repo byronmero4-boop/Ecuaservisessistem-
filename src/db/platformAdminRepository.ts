@@ -6,6 +6,7 @@ import {
   TRIAL_DAYS_DEFAULT,
   computeFutureDateISO,
   computeSuggestedPrice,
+  todayISODate,
   isValidBillingCycle,
   isValidPlanId,
   isValidSubscriptionStatus,
@@ -1041,23 +1042,47 @@ export async function updateUserPlanAdmin(
               addonContabilidad: nextAddonCont,
             });
 
+  const todayIso = todayISODate();
+  const isActivatingPlan =
+    nextEstado === 'ACTIVO' &&
+    (prev?.estadoPago !== 'ACTIVO' ||
+      (input.planId !== undefined && prev?.planId !== nextPlanId) ||
+      (input.cicloFacturacion !== undefined && prev?.cicloFacturacion !== nextCiclo));
+
   const nextFechaFinPrueba =
     nextEstado === 'PRUEBA'
       ? typeof input.trialDays === 'number' && input.trialDays > 0
-        ? computeFutureDateISO(input.trialDays)
+        ? computeFutureDateISO(input.trialDays, todayIso)
         : typeof input.fechaFinPrueba === 'string' && input.fechaFinPrueba.trim()
           ? input.fechaFinPrueba.trim().slice(0, 10)
-          : prev?.fechaFinPrueba || computeFutureDateISO(TRIAL_DAYS_DEFAULT)
+          : prev?.fechaFinPrueba || computeFutureDateISO(TRIAL_DAYS_DEFAULT, todayIso)
       : undefined;
 
+  const nextFechaActivacion =
+    nextEstado === 'ACTIVO'
+      ? isActivatingPlan
+        ? todayIso
+        : prev?.fechaActivacion || todayIso
+      : nextEstado === 'PRUEBA'
+        ? undefined
+        : prev?.fechaActivacion;
+
   const nextFechaVenc =
-    input.fechaVencimiento === null
+    nextEstado === 'PRUEBA'
       ? undefined
-      : typeof input.fechaVencimiento === 'string' && input.fechaVencimiento.trim()
-        ? input.fechaVencimiento.trim().slice(0, 20)
-        : nextEstado === 'ACTIVO'
-          ? prev?.fechaVencimiento || computeFutureDateISO(nextCiclo === 'ANUAL' ? 365 : 30)
-          : prev?.fechaVencimiento;
+      : nextEstado === 'ACTIVO'
+        ? typeof input.fechaVencimiento === 'string' && input.fechaVencimiento.trim()
+          ? input.fechaVencimiento.trim().slice(0, 10)
+          : isActivatingPlan || !prev?.fechaVencimiento
+            ? computeFutureDateISO(nextCiclo === 'ANUAL' ? 365 : 30, nextFechaActivacion || todayIso)
+            : input.fechaVencimiento === null
+              ? undefined
+              : prev?.fechaVencimiento
+        : input.fechaVencimiento === null
+          ? undefined
+          : typeof input.fechaVencimiento === 'string' && input.fechaVencimiento.trim()
+            ? input.fechaVencimiento.trim().slice(0, 20)
+            : prev?.fechaVencimiento;
 
   const nextMotivo =
     nextEstado !== 'SUSPENDIDO'
@@ -1083,6 +1108,7 @@ export async function updateUserPlanAdmin(
     planId: nextPlanId,
     estadoPago: nextEstado,
     cicloFacturacion: nextCiclo,
+    ...(nextFechaActivacion ? { fechaActivacion: nextFechaActivacion } : {}),
     ...(nextFechaVenc ? { fechaVencimiento: nextFechaVenc } : {}),
     ...(nextFechaFinPrueba ? { fechaFinPrueba: nextFechaFinPrueba } : {}),
     ...(rawPrice !== undefined ? { tarifaMensual: rawPrice } : {}),
@@ -1410,21 +1436,47 @@ export async function updateCompanyPlanAndModules(
               })
             : prev?.tarifaMensual;
 
+    const todayIso = todayISODate();
+    const isActivatingPlan =
+      nextEstado === 'ACTIVO' &&
+      (prev?.estadoPago !== 'ACTIVO' ||
+        (input.planId !== undefined && prev?.planId !== nextPlanId) ||
+        (input.cicloFacturacion !== undefined && prev?.cicloFacturacion !== nextCiclo));
+
     const nextFechaFinPrueba =
       nextEstado === 'PRUEBA'
         ? typeof input.trialDays === 'number' && input.trialDays > 0
-          ? computeFutureDateISO(input.trialDays)
+          ? computeFutureDateISO(input.trialDays, todayIso)
           : typeof input.fechaFinPrueba === 'string' && input.fechaFinPrueba.trim()
             ? input.fechaFinPrueba.trim().slice(0, 10)
-            : prev?.fechaFinPrueba || computeFutureDateISO(TRIAL_DAYS_DEFAULT)
+            : prev?.fechaFinPrueba || computeFutureDateISO(TRIAL_DAYS_DEFAULT, todayIso)
         : undefined;
 
+    const nextFechaActivacion =
+      nextEstado === 'ACTIVO'
+        ? isActivatingPlan
+          ? todayIso
+          : prev?.fechaActivacion || todayIso
+        : nextEstado === 'PRUEBA'
+          ? undefined
+          : prev?.fechaActivacion;
+
     const nextFechaVenc =
-      input.fechaVencimiento === null
+      nextEstado === 'PRUEBA'
         ? undefined
-        : typeof input.fechaVencimiento === 'string' && input.fechaVencimiento.trim()
-          ? input.fechaVencimiento.trim().slice(0, 20)
-          : prev?.fechaVencimiento;
+        : nextEstado === 'ACTIVO'
+          ? typeof input.fechaVencimiento === 'string' && input.fechaVencimiento.trim()
+            ? input.fechaVencimiento.trim().slice(0, 10)
+            : isActivatingPlan || !prev?.fechaVencimiento
+              ? computeFutureDateISO(nextCiclo === 'ANUAL' ? 365 : 30, nextFechaActivacion || todayIso)
+              : input.fechaVencimiento === null
+                ? undefined
+                : prev?.fechaVencimiento
+          : input.fechaVencimiento === null
+            ? undefined
+            : typeof input.fechaVencimiento === 'string' && input.fechaVencimiento.trim()
+              ? input.fechaVencimiento.trim().slice(0, 20)
+              : prev?.fechaVencimiento;
 
     const nextMotivo =
       nextEstado !== 'SUSPENDIDO'
@@ -1457,6 +1509,7 @@ export async function updateCompanyPlanAndModules(
       planId: nextPlanId,
       estadoPago: nextEstado,
       cicloFacturacion: nextCiclo,
+      ...(nextFechaActivacion ? { fechaActivacion: nextFechaActivacion } : {}),
       ...(nextFechaVenc ? { fechaVencimiento: nextFechaVenc } : {}),
       ...(nextFechaFinPrueba ? { fechaFinPrueba: nextFechaFinPrueba } : {}),
       ...(rawPrice !== undefined ? { tarifaMensual: rawPrice } : {}),
@@ -2216,7 +2269,8 @@ export async function approveActivationTicket(
   const ciclo: BillingCycle = isValidBillingCycle(meta.cicloFacturacion)
     ? meta.cicloFacturacion
     : 'MENSUAL';
-  const fechaVencimiento = computeFutureDateISO(ciclo === 'ANUAL' ? 365 : 30);
+  const activationDate = todayISODate();
+  const fechaVencimiento = computeFutureDateISO(ciclo === 'ANUAL' ? 365 : 30, activationDate);
   // Only update a company's individual module tier when approving a company plan (not CONTADOR)
   if (meta.targetRucAccountId && meta.planId !== 'CONTADOR') {
     const r = await updateCompanyPlanAndModules(meta.targetRucAccountId, {
@@ -2224,6 +2278,7 @@ export async function approveActivationTicket(
       cicloFacturacion: ciclo,
       estadoPago: 'ACTIVO',
       fechaVencimiento,
+      fechaFinPrueba: null,
       addonInventarios: meta.addonInventarios,
       addonContabilidad: meta.addonContabilidad,
       updatedBy: adminEmail,
@@ -2238,6 +2293,7 @@ export async function approveActivationTicket(
       cicloFacturacion: ciclo,
       estadoPago: 'ACTIVO',
       fechaVencimiento,
+      fechaFinPrueba: null,
       addonInventarios: meta.addonInventarios,
       addonContabilidad: meta.addonContabilidad,
       updatedBy: adminEmail,
@@ -2246,7 +2302,7 @@ export async function approveActivationTicket(
 
   const updated = await updateSupportTicketStatus(ticketId, {
     estado: 'RESUELTO',
-    respuestaSoporte: `Pago ${ciclo === 'ANUAL' ? 'anual' : 'mensual'} verificado (Ref: ${meta.referencia}). ${PLAN_CATALOG[meta.planId].nombre} habilitado hasta ${fechaVencimiento}.`,
+    respuestaSoporte: `Pago ${ciclo === 'ANUAL' ? 'anual' : 'mensual'} verificado (Ref: ${meta.referencia}). ${PLAN_CATALOG[meta.planId].nombre} activado desde el ${activationDate} hasta el ${fechaVencimiento} (periodo de prueba finalizado).`,
   });
 
   return {

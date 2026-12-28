@@ -398,7 +398,11 @@ export function SettingsView({
                     ) : (
                       <p className="mt-0.5 text-xs text-slate-600">
                         Tarifa referencial: ${eff.tarifaMensual}/
-                        {eff.cicloFacturacion === 'ANUAL' ? 'año' : 'mes'} · Los módulos incluidos y cambios de plan son administrados únicamente por Ecuaservises.
+                        {eff.cicloFacturacion === 'ANUAL' ? 'año' : 'mes'}
+                        {eff.estadoPago === 'ACTIVO' && eff.fechaVencimiento
+                          ? ` · ${eff.fechaActivacion ? `Activo desde ${eff.fechaActivacion} · ` : ''}Vence ${eff.fechaVencimiento}`
+                          : ''}{' '}
+                        · Los módulos incluidos y cambios de plan son administrados únicamente por Ecuaservises.
                       </p>
                     )}
                   </div>

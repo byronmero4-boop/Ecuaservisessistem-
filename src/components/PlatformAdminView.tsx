@@ -43,6 +43,7 @@ import {
   TRIAL_DAYS_DEFAULT,
   computeFutureDateISO,
   computeSuggestedPrice,
+  todayISODate,
 } from '../types/plans';
 import {
   PaymentBankAccount,
@@ -382,10 +383,14 @@ export function PlatformAdminView({ onBack }: PlatformAdminViewProps) {
     addonCont: boolean
   ) => {
     const def = PLAN_CATALOG[nextPlanId];
+    const planOrCycleChanged = nextPlanId !== editPlanId || nextCiclo !== editCiclo;
     setEditPlanId(nextPlanId);
     setEditCiclo(nextCiclo);
     setEditAddonInv(addonInv);
     setEditAddonCont(addonCont);
+    if (editEstado === 'ACTIVO' && planOrCycleChanged) {
+      setEditFechaVenc(computeFutureDateISO(nextCiclo === 'ANUAL' ? 365 : 30));
+    }
     setEditTarifa(
       String(
         computeSuggestedPrice({
@@ -426,8 +431,11 @@ export function PlatformAdminView({ onBack }: PlatformAdminViewProps) {
         cicloFacturacion: editCiclo,
         estadoPago: editEstado,
         tarifaMensual: Number.isFinite(parsedTarifa) && parsedTarifa >= 0 ? parsedTarifa : null,
-        fechaVencimiento: editFechaVenc.trim() || null,
-        fechaFinPrueba: editEstado === 'PRUEBA' ? editFechaFinPrueba.trim() || computeFutureDateISO(TRIAL_DAYS_DEFAULT) : null,
+        fechaVencimiento: editEstado === 'PRUEBA' ? null : editFechaVenc.trim() || null,
+        fechaFinPrueba:
+          editEstado === 'PRUEBA'
+            ? editFechaFinPrueba.trim() || computeFutureDateISO(TRIAL_DAYS_DEFAULT)
+            : null,
         motivoSuspension: editEstado === 'SUSPENDIDO' ? editMotivo.trim() || 'Pago mensual pendiente.' : null,
         addonInventarios: editAddonInv,
         addonContabilidad: editAddonCont,
@@ -1377,9 +1385,11 @@ export function PlatformAdminView({ onBack }: PlatformAdminViewProps) {
                                 : c.effectivePlan.hasExplicitPlan
                                   ? 'Asignado'
                                   : 'Compatibilidad'}
-                              {!c.includedInAccountantPlan && c.effectivePlan.fechaVencimiento
-                                ? ` · Vence ${c.effectivePlan.fechaVencimiento}`
-                                : ''}
+                              {!c.includedInAccountantPlan && c.effectivePlan.estadoPago === 'ACTIVO' && c.effectivePlan.fechaVencimiento
+                                ? `${c.effectivePlan.fechaActivacion ? ` · Desde ${c.effectivePlan.fechaActivacion}` : ''} · Vence ${c.effectivePlan.fechaVencimiento}`
+                                : !c.includedInAccountantPlan && c.effectivePlan.fechaVencimiento
+                                  ? ` · Vence ${c.effectivePlan.fechaVencimiento}`
+                                  : ''}
                             </div>
                           </td>
                           <td className="px-3 py-3">
@@ -1594,6 +1604,9 @@ export function PlatformAdminView({ onBack }: PlatformAdminViewProps) {
                             {u.effectivePlan.cicloFacturacion === 'ANUAL' ? 'año' : 'mes'}
                             {u.effectivePlan.cicloFacturacion === 'ANUAL' ? ' (Anual)' : ''}
                             {extraCount > 0 ? ` (+$6 × ${extraCount} extra)` : ''}
+                            {u.effectivePlan.estadoPago === 'ACTIVO' && u.effectivePlan.fechaVencimiento
+                              ? ` · Vence ${u.effectivePlan.fechaVencimiento}`
+                              : ''}
                           </span>
                           <div className="flex flex-wrap gap-1.5">
                             <button
@@ -1965,6 +1978,11 @@ export function PlatformAdminView({ onBack }: PlatformAdminViewProps) {
                                 {(u.extraCompaniesCount ?? 0) > 0 && (
                                   <div className="text-[10px] font-normal text-amber-700">
                                     +$6 × {u.extraCompaniesCount} extra
+                                  </div>
+                                )}
+                                {u.effectivePlan.estadoPago === 'ACTIVO' && u.effectivePlan.fechaVencimiento && (
+                                  <div className="text-[10px] font-normal text-slate-500">
+                                    Vence {u.effectivePlan.fechaVencimiento}
                                   </div>
                                 )}
                               </>
@@ -2741,9 +2759,18 @@ export function PlatformAdminView({ onBack }: PlatformAdminViewProps) {
                     value={editEstado}
                     onChange={(e) => {
                       const next = e.target.value as SubscriptionStatus;
+                      const prevStatus = editEstado;
                       setEditEstado(next);
-                      if (next === 'PRUEBA' && !editFechaFinPrueba) {
-                        setEditFechaFinPrueba(computeFutureDateISO(TRIAL_DAYS_DEFAULT));
+                      if (next === 'PRUEBA') {
+                        setEditFechaVenc('');
+                        if (!editFechaFinPrueba) {
+                          setEditFechaFinPrueba(computeFutureDateISO(TRIAL_DAYS_DEFAULT));
+                        }
+                      } else if (next === 'ACTIVO') {
+                        setEditFechaFinPrueba('');
+                        if (prevStatus !== 'ACTIVO' || !editFechaVenc) {
+                          setEditFechaVenc(computeFutureDateISO(editCiclo === 'ANUAL' ? 365 : 30));
+                        }
                       }
                     }}
                     className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-2 text-xs focus:border-fiscal-600 focus:outline-none"
@@ -2810,6 +2837,15 @@ export function PlatformAdminView({ onBack }: PlatformAdminViewProps) {
                     onChange={(e) => setEditMaxRucs(e.target.value)}
                     className="w-24 rounded-md border border-indigo-300 bg-white px-3 py-1.5 text-right text-xs font-bold tabular-nums text-slate-900 focus:border-indigo-600 focus:outline-none"
                   />
+                </div>
+              )}
+
+              {editEstado === 'ACTIVO' && (
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px] text-emerald-900">
+                  Al guardar en estado <strong>Activo</strong> se elimina cualquier periodo de prueba y la vigencia del{' '}
+                  <strong>{PLAN_CATALOG[editPlanId].nombreCorto} ({editCiclo === 'ANUAL' ? 'anual' : 'mensual'})</strong>{' '}
+                  corre desde la fecha de activación (<strong>{todayISODate()}</strong>) hasta el{' '}
+                  <strong>{editFechaVenc || computeFutureDateISO(editCiclo === 'ANUAL' ? 365 : 30)}</strong>.
                 </div>
               )}
 

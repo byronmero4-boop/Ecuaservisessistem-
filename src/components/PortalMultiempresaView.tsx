@@ -1061,7 +1061,9 @@ export function PortalMultiempresaView({
                       {extraCount > 0 ? ` + $${(extraCount * precioExtra).toFixed(2)}/mes (${extraCount} extra)` : ''}
                     </span>
                     {ps?.fechaVencimiento && estado === 'ACTIVO' && (
-                      <span className="text-[11px] text-slate-500">· Vence {ps.fechaVencimiento}</span>
+                      <span className="text-[11px] text-slate-500">
+                        {ps.fechaActivacion ? `· Activo desde ${ps.fechaActivacion} ` : ''}· Vence {ps.fechaVencimiento}
+                      </span>
                     )}
                   </div>
 

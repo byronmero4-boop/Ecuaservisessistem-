@@ -135,6 +135,7 @@ export interface PortfolioPlanSummary {
   estadoPago: SubscriptionStatus;
   cicloFacturacion?: BillingCycle;
   tarifaMensual: number;
+  fechaActivacion?: string;
   fechaVencimiento?: string;
   fechaFinPrueba?: string;
   diasRestantesPrueba?: number;
@@ -220,6 +221,7 @@ async function computePortfolioPlanSummary(
     estadoPago: effective.estadoPago,
     cicloFacturacion: effective.cicloFacturacion,
     tarifaMensual: effective.tarifaMensual,
+    fechaActivacion: effective.fechaActivacion,
     fechaVencimiento: effective.fechaVencimiento,
     fechaFinPrueba: effective.fechaFinPrueba,
     diasRestantesPrueba: effective.diasRestantesPrueba,
