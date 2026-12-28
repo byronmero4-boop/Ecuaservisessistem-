@@ -21,6 +21,18 @@ import {
 } from '../types/plans.ts';
 import { PLAN_MODULE_KEYS } from '../types/plans.ts';
 import type { IssuerConfig } from '../types/sri.ts';
+import {
+  fallbackCreateTicket,
+  fallbackDeleteTicket,
+  fallbackGetConfig,
+  fallbackGetConfigs,
+  fallbackGetTicketById,
+  fallbackInsertConfigIfAbsent,
+  fallbackListAllTickets,
+  fallbackSetConfig,
+  fallbackUpdateTicket,
+  isUndefinedTableError,
+} from './platformFallbackStore.ts';
 
 const ADMIN_TOKEN_TTL_MS = 8 * 60 * 60 * 1000; // 8 hours
 const ADMIN_CONFIG_KEY = 'platform_admin_credentials';
@@ -166,11 +178,17 @@ export async function getPlatformAdminStatus(): Promise<PlatformAdminStatus> {
     };
   }
   await ensurePlatformTables();
-  const res = await pool.query<{ value: StoredAdminCreds }>(
-    `SELECT value FROM platform_config WHERE key = $1 LIMIT 1`,
-    [ADMIN_CONFIG_KEY]
-  );
-  const stored = res.rows[0]?.value;
+  let stored: StoredAdminCreds | null = null;
+  try {
+    const res = await pool.query<{ value: StoredAdminCreds }>(
+      `SELECT value FROM platform_config WHERE key = $1 LIMIT 1`,
+      [ADMIN_CONFIG_KEY]
+    );
+    stored = res.rows[0]?.value ?? null;
+  } catch (err) {
+    if (!isUndefinedTableError(err)) throw err;
+    stored = await fallbackGetConfig<StoredAdminCreds>(ADMIN_CONFIG_KEY);
+  }
   if (stored?.passwordHash && stored?.passwordSalt) {
     return {
       configured: true,
@@ -217,14 +235,21 @@ export async function setupPlatformAdmin(
     passwordSalt: saltHex,
     claimedAt: new Date().toISOString(),
   };
-  const insertRes = await pool.query(
-    `INSERT INTO platform_config (key, value, updated_at)
-     VALUES ($1, $2::jsonb, now())
-     ON CONFLICT (key) DO NOTHING
-     RETURNING key`,
-    [ADMIN_CONFIG_KEY, JSON.stringify(value)]
-  );
-  if (insertRes.rowCount === 0) {
+  let inserted = false;
+  try {
+    const insertRes = await pool.query(
+      `INSERT INTO platform_config (key, value, updated_at)
+       VALUES ($1, $2::jsonb, now())
+       ON CONFLICT (key) DO NOTHING
+       RETURNING key`,
+      [ADMIN_CONFIG_KEY, JSON.stringify(value)]
+    );
+    inserted = (insertRes.rowCount ?? 0) > 0;
+  } catch (err) {
+    if (!isUndefinedTableError(err)) throw err;
+    inserted = await fallbackInsertConfigIfAbsent(ADMIN_CONFIG_KEY, JSON.stringify(value));
+  }
+  if (!inserted) {
     return {
       ok: false,
       status: 409,
@@ -262,11 +287,17 @@ export async function verifyPlatformAdminLogin(
   }
 
   await ensurePlatformTables();
-  const res = await pool.query<{ value: StoredAdminCreds }>(
-    `SELECT value FROM platform_config WHERE key = $1 LIMIT 1`,
-    [ADMIN_CONFIG_KEY]
-  );
-  const stored = res.rows[0]?.value;
+  let stored: StoredAdminCreds | null = null;
+  try {
+    const res = await pool.query<{ value: StoredAdminCreds }>(
+      `SELECT value FROM platform_config WHERE key = $1 LIMIT 1`,
+      [ADMIN_CONFIG_KEY]
+    );
+    stored = res.rows[0]?.value ?? null;
+  } catch (err) {
+    if (!isUndefinedTableError(err)) throw err;
+    stored = await fallbackGetConfig<StoredAdminCreds>(ADMIN_CONFIG_KEY);
+  }
   if (!stored?.passwordHash || !stored?.passwordSalt) {
     return {
       ok: false,
@@ -326,7 +357,17 @@ export async function getPlatformSystemHealth() {
     openTickets = Number(ticketsRes.rows[0]?.open_count || 0);
     inProgressTickets = Number(ticketsRes.rows[0]?.in_progress || 0);
   } catch (err) {
-    if (!isOptionalSchemaError(err)) throw err;
+    if (isUndefinedTableError(err)) {
+      try {
+        const all = await fallbackListAllTickets();
+        openTickets = all.filter((t) => t.estado === 'ABIERTO').length;
+        inProgressTickets = all.filter((t) => t.estado === 'EN_PROCESO').length;
+      } catch {
+        // Ignore optional fallback failure
+      }
+    } else if (!isOptionalSchemaError(err)) {
+      throw err;
+    }
   }
 
   return {
@@ -408,6 +449,14 @@ export async function getUserPlansMap(): Promise<Record<string, UserPlanConfig>>
     const val = res.rows[0]?.value;
     return val && typeof val === 'object' ? val : {};
   } catch (err) {
+    if (isUndefinedTableError(err)) {
+      try {
+        const val = await fallbackGetConfig<Record<string, UserPlanConfig>>(USER_PLANS_KEY);
+        return val && typeof val === 'object' ? val : {};
+      } catch {
+        return {};
+      }
+    }
     if (isOptionalSchemaError(err)) return {};
     throw err;
   }
@@ -1055,41 +1104,13 @@ export async function updateUserPlanAdmin(
 
   map[String(userId)] = nextCfg;
   try {
-    await pool.query(
-      `INSERT INTO platform_config (key, value, updated_at)
-       VALUES ($1, $2::jsonb, now())
-       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
-      [USER_PLANS_KEY, JSON.stringify(map)]
-    );
+    await upsertPlatformConfigKey(USER_PLANS_KEY, JSON.stringify(map));
   } catch (err) {
-    const code = getPgErrorCode(err);
-    if (code === '42P10') {
-      try {
-        const upd = await pool.query(
-          `UPDATE platform_config SET value = $2::jsonb, updated_at = now() WHERE key = $1`,
-          [USER_PLANS_KEY, JSON.stringify(map)]
-        );
-        if ((upd.rowCount || 0) === 0) {
-          await pool.query(
-            `INSERT INTO platform_config (key, value, updated_at) VALUES ($1, $2::jsonb, now())`,
-            [USER_PLANS_KEY, JSON.stringify(map)]
-          );
-        }
-      } catch (fallbackErr) {
-        const fbCode = getPgErrorCode(fallbackErr);
-        throw Object.assign(new Error('SAVE_USER_PLAN_FALLBACK_FAILED'), {
-          step: 'SAVE_USER_PLAN',
-          pgCode: fbCode,
-          cause: fallbackErr,
-        });
-      }
-    } else {
-      throw Object.assign(new Error('SAVE_USER_PLAN_FAILED'), {
-        step: 'SAVE_USER_PLAN',
-        pgCode: code,
-        cause: err,
-      });
-    }
+    throw Object.assign(new Error('SAVE_USER_PLAN_FAILED'), {
+      step: 'SAVE_USER_PLAN',
+      pgCode: getPgErrorCode(err),
+      cause: err,
+    });
   }
 
   if (nextEstado === 'SUSPENDIDO') {
@@ -1230,6 +1251,7 @@ export async function deleteUnusedUserAdmin(
     );
 
     step = 'CLEAN_USER_PLANS';
+    let cleanUserPlansViaFallback = false;
     await client.query('SAVEPOINT sp_clean_user_plans');
     try {
       const cfgRes = await client.query<{ value: unknown }>(
@@ -1250,13 +1272,30 @@ export async function deleteUnusedUserAdmin(
     } catch (cfgErr) {
       await client.query('ROLLBACK TO SAVEPOINT sp_clean_user_plans');
       await client.query('RELEASE SAVEPOINT sp_clean_user_plans');
-      if (!isOptionalSchemaError(cfgErr)) throw cfgErr;
+      if (isUndefinedTableError(cfgErr)) {
+        cleanUserPlansViaFallback = true;
+      } else if (!isOptionalSchemaError(cfgErr)) {
+        throw cfgErr;
+      }
     }
 
     step = 'DEL_USER';
     await client.query(`DELETE FROM users WHERE id = $1`, [userId]);
     step = 'COMMIT';
     await client.query('COMMIT');
+
+    if (cleanUserPlansViaFallback) {
+      try {
+        const fbMap = await fallbackGetConfig<Record<string, UserPlanConfig>>(USER_PLANS_KEY);
+        if (fbMap && typeof fbMap === 'object' && String(userId) in fbMap) {
+          const nextMap = { ...fbMap };
+          delete nextMap[String(userId)];
+          await fallbackSetConfig(USER_PLANS_KEY, JSON.stringify(nextMap));
+        }
+      } catch {
+        // Non-blocking fallback cleanup
+      }
+    }
     return { ok: true, deletedEmail: target.email };
   } catch (error) {
     try {
@@ -1730,8 +1769,8 @@ function mapTicketRow(r: {
   estado: string;
   respuesta_soporte: string;
   created_by_user_id?: number | null;
-  created_at: Date;
-  updated_at: Date;
+  created_at: Date | string;
+  updated_at: Date | string;
 }): SupportTicketRowWithPayment {
   return {
     id: r.id,
@@ -1779,6 +1818,24 @@ async function attachPaymentMeta(tickets: SupportTicketRowWithPayment[]): Promis
       paymentMeta: byTicketId.get(t.id) ?? null,
     }));
   } catch (err) {
+    if (isUndefinedTableError(err)) {
+      try {
+        const rows = await fallbackGetConfigs(keys);
+        const byTicketId = new Map<number, PaymentActivationMeta>();
+        for (const row of rows) {
+          const id = Number(row.key.replace('payment_req:', ''));
+          if (Number.isInteger(id) && row.value && typeof row.value === 'object') {
+            byTicketId.set(id, row.value as PaymentActivationMeta);
+          }
+        }
+        return tickets.map((t) => ({
+          ...t,
+          paymentMeta: byTicketId.get(t.id) ?? null,
+        }));
+      } catch {
+        return tickets;
+      }
+    }
     if (isOptionalSchemaError(err)) return tickets;
     throw err;
   }
@@ -1830,6 +1887,28 @@ export async function createSupportTicket(input: {
     return mapTicketRow(res.rows[0]);
   } catch (err) {
     const code = getPgErrorCode(err);
+    if (code === '42P01') {
+      try {
+        const fbRow = await fallbackCreateTicket({
+          ruc_account_id: paramsWithUser[0] as number | null,
+          ruc: paramsWithUser[1] as string,
+          razon_social: paramsWithUser[2] as string,
+          contacto_email: paramsWithUser[3] as string,
+          categoria: paramsWithUser[4] as string,
+          prioridad: paramsWithUser[5] as string,
+          asunto: paramsWithUser[6] as string,
+          descripcion: paramsWithUser[7] as string,
+          created_by_user_id: paramsWithUser[8] as number | null,
+        });
+        return mapTicketRow(fbRow);
+      } catch (fbErr) {
+        throw Object.assign(new Error('CREATE_TICKET_FALLBACK_FAILED'), {
+          step: 'INSERT_TICKET',
+          pgCode: getPgErrorCode(fbErr),
+          cause: fbErr,
+        });
+      }
+    }
     if (code === '42703') {
       // Fallback for older schema missing created_by_user_id
       try {
@@ -1868,6 +1947,10 @@ async function upsertPlatformConfigKey(key: string, jsonValue: string): Promise<
     );
   } catch (err) {
     const code = getPgErrorCode(err);
+    if (code === '42P01') {
+      await fallbackSetConfig(key, jsonValue);
+      return;
+    }
     if (code === '42P10') {
       const upd = await pool.query(
         `UPDATE platform_config SET value = $2::jsonb, updated_at = now() WHERE key = $1`,
@@ -2062,8 +2145,10 @@ export async function createPaymentActivationRequest(input: {
     // Best-effort cleanup of orphan ticket if proof storage failed
     try {
       await pool.query(`DELETE FROM platform_support_tickets WHERE id = $1`, [ticket.id]);
-    } catch {
-      // Ignore cleanup error
+    } catch (delErr) {
+      if (isUndefinedTableError(delErr)) {
+        await fallbackDeleteTicket(ticket.id).catch(() => {});
+      }
     }
     throw Object.assign(new Error('SAVE_PAYMENT_PROOF_FAILED'), {
       step: 'SAVE_PAYMENT_PROOF',
@@ -2080,30 +2165,50 @@ export async function getTicketPaymentProof(ticketId: number): Promise<{
   mimeType: string;
   dataUrl: string;
 } | null> {
-  const res = await pool.query<{ value: { fileName: string; mimeType: string; dataUrl: string } }>(
-    `SELECT value FROM platform_config WHERE key = $1 LIMIT 1`,
-    [`payment_proof:${ticketId}`]
-  );
-  return res.rows[0]?.value ?? null;
+  try {
+    const res = await pool.query<{ value: { fileName: string; mimeType: string; dataUrl: string } }>(
+      `SELECT value FROM platform_config WHERE key = $1 LIMIT 1`,
+      [`payment_proof:${ticketId}`]
+    );
+    return res.rows[0]?.value ?? null;
+  } catch (err) {
+    if (!isUndefinedTableError(err)) throw err;
+    return fallbackGetConfig<{ fileName: string; mimeType: string; dataUrl: string }>(
+      `payment_proof:${ticketId}`
+    );
+  }
 }
 
 export async function approveActivationTicket(
   ticketId: number,
   adminEmail: string
 ): Promise<{ ok: true; ticket: SupportTicketRowWithPayment; activatedPlan: PlanId } | { ok: false; status: number; error: string }> {
-  const ticketRes = await pool.query(
-    `SELECT * FROM platform_support_tickets WHERE id = $1 LIMIT 1`,
-    [ticketId]
-  );
-  if (ticketRes.rows.length === 0) {
+  let ticketRow: Parameters<typeof mapTicketRow>[0] | null = null;
+  try {
+    const ticketRes = await pool.query<Parameters<typeof mapTicketRow>[0]>(
+      `SELECT * FROM platform_support_tickets WHERE id = $1 LIMIT 1`,
+      [ticketId]
+    );
+    ticketRow = ticketRes.rows[0] ?? null;
+  } catch (err) {
+    if (!isUndefinedTableError(err)) throw err;
+    ticketRow = await fallbackGetTicketById(ticketId);
+  }
+  if (!ticketRow) {
     return { ok: false, status: 404, error: 'Solicitud no encontrada.' };
   }
-  const ticket = mapTicketRow(ticketRes.rows[0]);
-  const metaRes = await pool.query<{ value: PaymentActivationMeta }>(
-    `SELECT value FROM platform_config WHERE key = $1 LIMIT 1`,
-    [`payment_req:${ticketId}`]
-  );
-  const meta = metaRes.rows[0]?.value;
+  const ticket = mapTicketRow(ticketRow);
+  let meta: PaymentActivationMeta | null = null;
+  try {
+    const metaRes = await pool.query<{ value: PaymentActivationMeta }>(
+      `SELECT value FROM platform_config WHERE key = $1 LIMIT 1`,
+      [`payment_req:${ticketId}`]
+    );
+    meta = metaRes.rows[0]?.value ?? null;
+  } catch (err) {
+    if (!isUndefinedTableError(err)) throw err;
+    meta = await fallbackGetConfig<PaymentActivationMeta>(`payment_req:${ticketId}`);
+  }
   if (!meta) {
     return { ok: false, status: 400, error: 'Esta solicitud no tiene datos de plan para aprobar.' };
   }
@@ -2162,6 +2267,18 @@ export async function listSupportTicketsForAdmin(): Promise<SupportTicketRowWith
     );
     return attachPaymentMeta(res.rows.map(mapTicketRow));
   } catch (err) {
+    if (isUndefinedTableError(err)) {
+      const rank = (s: string) => (s === 'ABIERTO' ? 0 : s === 'EN_PROCESO' ? 1 : 2);
+      const all = await fallbackListAllTickets();
+      const sorted = all
+        .sort((a, b) => {
+          const rDiff = rank(a.estado) - rank(b.estado);
+          if (rDiff !== 0) return rDiff;
+          return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
+        })
+        .slice(0, 200);
+      return attachPaymentMeta(sorted.map(mapTicketRow));
+    }
     if (isOptionalSchemaError(err)) return [];
     throw err;
   }
@@ -2172,10 +2289,10 @@ export async function listSupportTicketsForAccount(
   userId?: number
 ): Promise<SupportTicketRowWithPayment[]> {
   await ensurePlatformTables();
+  const hasAccount = Number.isInteger(rucAccountId) && rucAccountId > 0;
+  const hasUser = typeof userId === 'number' && Number.isInteger(userId) && userId > 0;
+  if (!hasAccount && !hasUser) return [];
   try {
-    const hasAccount = Number.isInteger(rucAccountId) && rucAccountId > 0;
-    const hasUser = typeof userId === 'number' && Number.isInteger(userId) && userId > 0;
-    if (!hasAccount && !hasUser) return [];
     const res =
       hasAccount && hasUser
         ? await pool.query(
@@ -2202,9 +2319,43 @@ export async function listSupportTicketsForAccount(
             );
     return attachPaymentMeta(res.rows.map(mapTicketRow));
   } catch (err) {
+    if (isUndefinedTableError(err)) {
+      const all = await fallbackListAllTickets();
+      const filtered = all
+        .filter(
+          (t) =>
+            (hasAccount && Number(t.ruc_account_id) === rucAccountId) ||
+            (hasUser && Number(t.created_by_user_id) === userId)
+        )
+        .slice(0, 50);
+      return attachPaymentMeta(filtered.map(mapTicketRow));
+    }
     if (isOptionalSchemaError(err)) return [];
     throw err;
   }
+}
+
+function normalizeBankAccountsValue(val: unknown): PaymentBankAccount[] {
+  const arr = Array.isArray(val)
+    ? val
+    : val && typeof val === 'object' && Array.isArray((val as { accounts?: unknown[] }).accounts)
+      ? (val as { accounts: unknown[] }).accounts
+      : [];
+  return arr
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item, idx) => ({
+      id: String(item.id || `acct_${idx + 1}`).slice(0, 64),
+      banco: String(item.banco || '').trim().slice(0, 80),
+      tipoCuenta: (item.tipoCuenta === 'Corriente' ? 'Corriente' : 'Ahorros') as 'Ahorros' | 'Corriente',
+      numeroCuenta: String(item.numeroCuenta || '').trim().slice(0, 40),
+      titular: String(item.titular || '').trim().slice(0, 120),
+      identificacion: String(item.identificacion || '').trim().slice(0, 20),
+      ...(typeof item.correo === 'string' && item.correo.trim()
+        ? { correo: item.correo.trim().slice(0, 120) }
+        : {}),
+      activo: item.activo !== false,
+    }))
+    .filter((a) => a.banco && a.numeroCuenta && a.titular);
 }
 
 export async function listPaymentBankAccounts(): Promise<PaymentBankAccount[]> {
@@ -2213,28 +2364,16 @@ export async function listPaymentBankAccounts(): Promise<PaymentBankAccount[]> {
       `SELECT value FROM platform_config WHERE key = $1 LIMIT 1`,
       [BANK_ACCOUNTS_KEY]
     );
-    const val = res.rows[0]?.value;
-    const arr = Array.isArray(val)
-      ? val
-      : val && typeof val === 'object' && Array.isArray((val as { accounts?: unknown[] }).accounts)
-        ? (val as { accounts: unknown[] }).accounts
-        : [];
-    return arr
-      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
-      .map((item, idx) => ({
-        id: String(item.id || `acct_${idx + 1}`).slice(0, 64),
-        banco: String(item.banco || '').trim().slice(0, 80),
-        tipoCuenta: (item.tipoCuenta === 'Corriente' ? 'Corriente' : 'Ahorros') as 'Ahorros' | 'Corriente',
-        numeroCuenta: String(item.numeroCuenta || '').trim().slice(0, 40),
-        titular: String(item.titular || '').trim().slice(0, 120),
-        identificacion: String(item.identificacion || '').trim().slice(0, 20),
-        ...(typeof item.correo === 'string' && item.correo.trim()
-          ? { correo: item.correo.trim().slice(0, 120) }
-          : {}),
-        activo: item.activo !== false,
-      }))
-      .filter((a) => a.banco && a.numeroCuenta && a.titular);
+    return normalizeBankAccountsValue(res.rows[0]?.value);
   } catch (err) {
+    if (isUndefinedTableError(err)) {
+      try {
+        const val = await fallbackGetConfig<unknown>(BANK_ACCOUNTS_KEY);
+        return normalizeBankAccountsValue(val);
+      } catch {
+        return [];
+      }
+    }
     if (isOptionalSchemaError(err)) return [];
     throw err;
   }
@@ -2310,11 +2449,24 @@ export async function cancelSupportTicketForAccount(
     );
     row = res.rows[0] ?? null;
   } catch (err) {
-    throw Object.assign(new Error('CANCEL_TICKET_READ_FAILED'), {
-      step: 'READ_TICKET',
-      pgCode: getPgErrorCode(err),
-      cause: err,
-    });
+    if (isUndefinedTableError(err)) {
+      const fb = await fallbackGetTicketById(ticketId);
+      row = fb
+        ? {
+            id: fb.id,
+            ruc_account_id: fb.ruc_account_id,
+            created_by_user_id: fb.created_by_user_id,
+            estado: fb.estado,
+            respuesta_soporte: fb.respuesta_soporte,
+          }
+        : null;
+    } else {
+      throw Object.assign(new Error('CANCEL_TICKET_READ_FAILED'), {
+        step: 'READ_TICKET',
+        pgCode: getPgErrorCode(err),
+        cause: err,
+      });
+    }
   }
 
   if (!row) {
@@ -2352,6 +2504,7 @@ export async function updateSupportTicketStatus(
 ): Promise<SupportTicketRowWithPayment | null> {
   await ensurePlatformTables();
   let existingRow: { estado: string; respuesta_soporte: string } | undefined;
+  let useFallback = false;
   try {
     const existing = await pool.query<{ estado: string; respuesta_soporte: string }>(
       `SELECT estado, respuesta_soporte FROM platform_support_tickets WHERE id = $1 LIMIT 1`,
@@ -2359,11 +2512,19 @@ export async function updateSupportTicketStatus(
     );
     existingRow = existing.rows[0];
   } catch (err) {
-    throw Object.assign(new Error('READ_TICKET_FAILED'), {
-      step: 'READ_TICKET',
-      pgCode: getPgErrorCode(err),
-      cause: err,
-    });
+    if (isUndefinedTableError(err)) {
+      useFallback = true;
+      const fb = await fallbackGetTicketById(ticketId);
+      existingRow = fb
+        ? { estado: fb.estado, respuesta_soporte: fb.respuesta_soporte }
+        : undefined;
+    } else {
+      throw Object.assign(new Error('READ_TICKET_FAILED'), {
+        step: 'READ_TICKET',
+        pgCode: getPgErrorCode(err),
+        cause: err,
+      });
+    }
   }
   if (!existingRow) return null;
 
@@ -2374,6 +2535,24 @@ export async function updateSupportTicketStatus(
     typeof patch.respuestaSoporte === 'string'
       ? patch.respuestaSoporte.trim().slice(0, 2000)
       : existingRow.respuesta_soporte || '';
+
+  if (useFallback) {
+    try {
+      const updatedFb = await fallbackUpdateTicket(ticketId, {
+        estado: nextEstado,
+        respuesta_soporte: nextRespuesta,
+      });
+      if (!updatedFb) return null;
+      const [withMeta] = await attachPaymentMeta([mapTicketRow(updatedFb)]);
+      return withMeta;
+    } catch (err) {
+      throw Object.assign(new Error('UPDATE_TICKET_FAILED'), {
+        step: 'UPDATE_TICKET',
+        pgCode: getPgErrorCode(err),
+        cause: err,
+      });
+    }
+  }
 
   try {
     const res = await pool.query(
@@ -2386,6 +2565,15 @@ export async function updateSupportTicketStatus(
     const [withMeta] = await attachPaymentMeta([mapTicketRow(res.rows[0])]);
     return withMeta;
   } catch (err) {
+    if (isUndefinedTableError(err)) {
+      const updatedFb = await fallbackUpdateTicket(ticketId, {
+        estado: nextEstado,
+        respuesta_soporte: nextRespuesta,
+      });
+      if (!updatedFb) return null;
+      const [withMeta] = await attachPaymentMeta([mapTicketRow(updatedFb)]);
+      return withMeta;
+    }
     throw Object.assign(new Error('UPDATE_TICKET_FAILED'), {
       step: 'UPDATE_TICKET',
       pgCode: getPgErrorCode(err),

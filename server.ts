@@ -2147,11 +2147,7 @@ async function startServer() {
       const step = String(errObj?.step || 'TICKET').replace(/[^A-Z_]/g, '');
       const code = String(errObj?.pgCode || errObj?.cause?.code || errObj?.code || 'ERR').replace(/[^A-Z0-9_]/g, '');
       console.error('POST /api/support/tickets error:', { step, code, error });
-      const msg =
-        code === '42P01'
-          ? 'La tabla de soporte aún no está creada en la base de datos de producción. Ejecuta la migración SQL de soporte en Cloud SQL Studio.'
-          : `No se pudo enviar la solicitud de soporte (${step}-${code}).`;
-      res.status(500).json({ error: msg });
+      res.status(500).json({ error: `No se pudo enviar la solicitud de soporte (${step}-${code}).` });
     }
   });
 
@@ -2200,11 +2196,7 @@ async function startServer() {
       const step = String(errObj?.step || 'ACTIVATION').replace(/[^A-Z_]/g, '');
       const code = String(errObj?.pgCode || errObj?.cause?.code || errObj?.code || 'ERR').replace(/[^A-Z0-9_]/g, '');
       console.error('POST /api/support/activation-request error:', { step, code, error });
-      const msg =
-        code === '42P01'
-          ? 'Las tablas de soporte y planes aún no están creadas en la base de datos de producción. Ejecuta la migración SQL en Cloud SQL Studio.'
-          : `No se pudo enviar la solicitud de habilitación (${step}-${code}).`;
-      res.status(500).json({ error: msg });
+      res.status(500).json({ error: `No se pudo enviar la solicitud de habilitación (${step}-${code}).` });
     }
   });
 

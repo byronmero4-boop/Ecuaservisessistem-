@@ -2,6 +2,11 @@ import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { db, pool } from './index.ts';
 import { getSchemaCapabilities, resetSchemaCapabilitiesCache } from './schemaCompat.ts';
 import {
+  fallbackGetConfig,
+  fallbackSetConfig,
+  isUndefinedTableError,
+} from './platformFallbackStore.ts';
+import {
   RucMembershipRole,
   comprobantes,
   p12Vault,
@@ -168,7 +173,17 @@ async function computePortfolioPlanSummary(
     if (map && typeof map === 'object' && map[String(userId)]) {
       savedCfg = map[String(userId)];
     }
-  } catch {
+  } catch (err) {
+    if (isUndefinedTableError(err)) {
+      try {
+        const fbMap = await fallbackGetConfig<Record<string, UserPlanConfig>>('user_plans');
+        if (fbMap && typeof fbMap === 'object' && fbMap[String(userId)]) {
+          savedCfg = fbMap[String(userId)];
+        }
+      } catch {
+        // Table/row optional — fall back to default Contador plan view
+      }
+    }
     // Table/row optional — fall back to default Contador plan view
   }
 
@@ -285,7 +300,15 @@ export async function isUserAuthorizedForPortfolio(userId: number): Promise<bool
     );
     const saved = res.rows[0]?.value?.[String(userId)];
     if (saved?.planId === 'CONTADOR') return true;
-  } catch {
+  } catch (err) {
+    if (isUndefinedTableError(err)) {
+      try {
+        const fbMap = await fallbackGetConfig<Record<string, UserPlanConfig>>('user_plans');
+        if (fbMap?.[String(userId)]?.planId === 'CONTADOR') return true;
+      } catch {
+        // Optional table fallback
+      }
+    }
     // Optional table fallback
   }
 
@@ -578,20 +601,28 @@ export async function registerPortfolioAccount(input: {
     // Best-effort: initialize 7-day free trial for newly registered accountant
     try {
       const trialCfg = buildDefaultNewAccountPlanConfig('CONTADOR', 7);
-      const mapRes = await pool.query<{ value: Record<string, unknown> }>(
-        `SELECT value FROM platform_config WHERE key = 'user_plans' LIMIT 1`
-      );
-      const currentMap =
-        mapRes.rows[0]?.value && typeof mapRes.rows[0].value === 'object'
-          ? { ...mapRes.rows[0].value }
-          : {};
-      currentMap[String(created.id)] = trialCfg;
-      await pool.query(
-        `INSERT INTO platform_config (key, value, updated_at)
-         VALUES ('user_plans', $1::jsonb, now())
-         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
-        [JSON.stringify(currentMap)]
-      );
+      try {
+        const mapRes = await pool.query<{ value: Record<string, unknown> }>(
+          `SELECT value FROM platform_config WHERE key = 'user_plans' LIMIT 1`
+        );
+        const currentMap =
+          mapRes.rows[0]?.value && typeof mapRes.rows[0].value === 'object'
+            ? { ...mapRes.rows[0].value }
+            : {};
+        currentMap[String(created.id)] = trialCfg;
+        await pool.query(
+          `INSERT INTO platform_config (key, value, updated_at)
+           VALUES ('user_plans', $1::jsonb, now())
+           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
+          [JSON.stringify(currentMap)]
+        );
+      } catch (cfgErr) {
+        if (!isUndefinedTableError(cfgErr)) throw cfgErr;
+        const fbMap = await fallbackGetConfig<Record<string, unknown>>('user_plans');
+        const currentMap = fbMap && typeof fbMap === 'object' ? { ...fbMap } : {};
+        currentMap[String(created.id)] = trialCfg;
+        await fallbackSetConfig('user_plans', JSON.stringify(currentMap));
+      }
     } catch (trialErr) {
       console.warn('Non-blocking: could not persist initial 7-day trial plan in platform_config:', trialErr);
     }

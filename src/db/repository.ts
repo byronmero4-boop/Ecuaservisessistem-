@@ -1,6 +1,7 @@
 import { and, asc, eq, gt, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { db, pool } from './index.ts';
 import { getSchemaCapabilities } from './schemaCompat.ts';
+import { fallbackGetConfig, isUndefinedTableError } from './platformFallbackStore.ts';
 import {
   IvaAdjustmentRecord,
   RucMembershipRole,
@@ -1113,10 +1114,19 @@ async function loadFullPayloadByAccount(
       if (acctRow) {
         let acctSuspended = false;
         try {
-          const planMapRes = await pool.query<{
-            value: Record<string, { estadoPago?: string; fechaFinPrueba?: string }>;
-          }>(`SELECT value FROM platform_config WHERE key = 'user_plans' LIMIT 1`);
-          const acctPlan = planMapRes.rows[0]?.value?.[String(acctRow.user_id)];
+          let acctPlan: { estadoPago?: string; fechaFinPrueba?: string } | undefined;
+          try {
+            const planMapRes = await pool.query<{
+              value: Record<string, { estadoPago?: string; fechaFinPrueba?: string }>;
+            }>(`SELECT value FROM platform_config WHERE key = 'user_plans' LIMIT 1`);
+            acctPlan = planMapRes.rows[0]?.value?.[String(acctRow.user_id)];
+          } catch (planErr) {
+            if (!isUndefinedTableError(planErr)) throw planErr;
+            const fbMap = await fallbackGetConfig<
+              Record<string, { estadoPago?: string; fechaFinPrueba?: string }>
+            >('user_plans');
+            acctPlan = fbMap?.[String(acctRow.user_id)];
+          }
           if (acctPlan?.estadoPago === 'SUSPENDIDO') {
             acctSuspended = true;
           } else if (acctPlan?.estadoPago === 'PRUEBA' && acctPlan?.fechaFinPrueba) {
