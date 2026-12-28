@@ -1,0 +1,56 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-sans: "Public Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-fiscal-50: #eef3fb;
+  --color-fiscal-100: #d9e4f7;
+  --color-fiscal-200: #b2c8ef;
+  --color-fiscal-600: #2157b5;
+  --color-fiscal-700: #1a4a9e;
+  --color-fiscal-800: #143a7d;
+  --color-fiscal-900: #0e2859;
+
+  --color-brand-red-50: #fdf1f1;
+  --color-brand-red-100: #f9dbdc;
+  --color-brand-red-600: #d61920;
+  --color-brand-red-700: #b41319;
+}
+
+@layer base {
+  body {
+    font-family: var(--font-sans);
+    color: #262b33;
+    background-color: #f5f7fb;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media print {
+  body {
+    background: #ffffff !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-only-ride {
+    position: static !important;
+    inset: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+    background: #ffffff !important;
+    overflow: visible !important;
+    max-height: none !important;
+  }
+}

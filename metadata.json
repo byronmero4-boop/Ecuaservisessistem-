@@ -1,0 +1,6 @@
+{
+  "name": "FactuEC - Facturador Electrónico SRI",
+  "description": "Sistema de facturación electrónica para Ecuador con registro de facturas, notas de crédito, reportes de ventas diarios y generación de comprobantes RIDE en PDF y XML conforme al formato del SRI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
