@@ -1735,6 +1735,48 @@ export async function getAdminGlobalAuditLogsApi(
   return res.json();
 }
 
+export interface PlatformBackupPayload {
+  format: 'ecuaservises-platform-backup';
+  version: 1;
+  exportedAt: string;
+  exportedBy: string;
+  counts: Record<string, number>;
+  skippedTables: string[];
+  excludedNotes: string[];
+  tables: Record<string, Array<Record<string, unknown>>>;
+}
+
+export interface PlatformBackupImportResult {
+  ok: true;
+  importedAt: string;
+  counts: Record<string, number>;
+  skippedTables: string[];
+  warnings: string[];
+}
+
+export async function exportPlatformBackupApi(): Promise<PlatformBackupPayload> {
+  const res = await adminFetch('/api/platform-admin/backup/export');
+  if (!res.ok) {
+    throw new Error(await parseErrorMessage(res, 'No se pudo exportar el respaldo completo.'));
+  }
+  return res.json();
+}
+
+export async function importPlatformBackupApi(
+  payload: PlatformBackupPayload,
+  confirmText: string
+): Promise<PlatformBackupImportResult> {
+  const res = await adminFetch('/api/platform-admin/backup/import', {
+    method: 'POST',
+    body: JSON.stringify({ confirmText, payload }),
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorMessage(res, 'No se pudo importar el respaldo completo.'));
+  }
+  return res.json();
+}
+
+
 
 
 

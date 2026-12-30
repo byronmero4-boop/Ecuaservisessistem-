@@ -86,6 +86,7 @@ import {
   markAllTicketsRead,
   markTicketRead,
 } from '../utils/supportReadState';
+import { PlatformBackupPanel } from './PlatformBackupPanel';
 
 interface PlatformAdminViewProps {
   onBack: () => void;
@@ -1271,7 +1272,7 @@ export function PlatformAdminView({ onBack }: PlatformAdminViewProps) {
                 },
                 {
                   id: 'auditoria',
-                  label: 'Auditoría y SBU',
+                  label: 'Auditoría, SBU y Respaldo',
                   icon: ScrollText,
                 },
               ] as const
@@ -2757,9 +2758,17 @@ export function PlatformAdminView({ onBack }: PlatformAdminViewProps) {
           </div>
         )}
 
-        {/* TAB 4: Auditoría Global y Parámetros Laborales (SBU / IESS) */}
+        {/* TAB 4: Migración, Auditoría Global y Parámetros Laborales (SBU / IESS) */}
         {activeTab === 'auditoria' && (
           <div className="space-y-6">
+            <PlatformBackupPanel
+              onImported={() => {
+                void loadAll();
+                void loadLaborParams();
+                void loadGlobalAudit(auditFilter);
+              }}
+            />
+
             {/* Parámetros Laborales Ecuador (SBU / IESS) */}
             <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
               <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">

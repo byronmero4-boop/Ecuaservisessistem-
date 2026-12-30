@@ -138,6 +138,10 @@ import { db } from './src/db/index.ts';
 import { comprobantes as comprobantesTable } from './src/db/schema.ts';
 import { and, eq } from 'drizzle-orm';
 import {
+  exportFullPlatformBackup,
+  importFullPlatformBackup,
+} from './src/db/platformBackupRepository.ts';
+import {
   approveActivationTicket,
   cancelSupportTicketForAccount,
   createPaymentActivationRequest,
@@ -261,7 +265,14 @@ function requirePlatformAdmin(req: PlatformAdminRequest, res: Response, next: ()
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '12mb' }));
+  const defaultJsonParser = express.json({ limit: '12mb' });
+  app.use((req, res, next) => {
+    if (req.path === '/api/platform-admin/backup/import') {
+      next();
+      return;
+    }
+    defaultJsonParser(req, res, next);
+  });
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ ok: true });
@@ -2752,6 +2763,50 @@ async function startServer() {
       } catch (error) {
         console.error('POST /api/platform-admin/support/tickets/:id/approve-activation error:', error);
         res.status(500).json({ error: 'No se pudo aprobar y habilitar el plan.' });
+      }
+    }
+  );
+
+  app.get(
+    '/api/platform-admin/backup/export',
+    requirePlatformAdmin,
+    async (req: PlatformAdminRequest, res: Response) => {
+      try {
+        const backup = await exportFullPlatformBackup(req.platformAdmin!.email);
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.json(backup);
+      } catch (error) {
+        console.error('GET /api/platform-admin/backup/export error:', error);
+        res.status(500).json({ error: 'No se pudo exportar el respaldo completo de la plataforma.' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/platform-admin/backup/import',
+    requirePlatformAdmin,
+    express.json({ limit: '50mb' }),
+    async (req: PlatformAdminRequest, res: Response) => {
+      try {
+        const body = req.body as { confirmText?: unknown; payload?: unknown } | undefined;
+        const confirmText = typeof body?.confirmText === 'string' ? body.confirmText.trim().toUpperCase() : '';
+        if (confirmText !== 'IMPORTAR') {
+          res.status(400).json({ error: 'Debes escribir IMPORTAR para confirmar la migración.' });
+          return;
+        }
+        const result = await importFullPlatformBackup(body?.payload, req.platformAdmin!.email);
+        res.json(result);
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : '';
+        if (msg.startsWith('BAD_BACKUP:')) {
+          res.status(400).json({ error: msg.slice('BAD_BACKUP:'.length) });
+          return;
+        }
+        console.error('POST /api/platform-admin/backup/import error:', error);
+        res.status(500).json({
+          error: 'No se pudo importar el respaldo completo. No se modificó ningún dato.',
+        });
       }
     }
   );
