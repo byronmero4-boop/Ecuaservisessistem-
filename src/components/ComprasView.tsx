@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Download,
   FilePlus2,
+  FileSpreadsheet,
   Pencil,
   Search,
   Trash2,
@@ -21,6 +22,8 @@ import {
   toggleSustentoTributario,
 } from '../utils/sriTax';
 import { PhysicalDocModal } from './PhysicalDocModal';
+import { PurchaseAtsExcelModal } from './PurchaseAtsExcelModal';
+import { getFormaPagoShort } from '../utils/purchaseAtsExcel';
 
 interface ComprasViewProps {
   recibidos: ComprobanteRecibido[];
@@ -29,6 +32,7 @@ interface ComprasViewProps {
     records: ComprobanteRecibido[]
   ) => { added: number; updated?: number; duplicates: number };
   onUpdateRecibido: (record: ComprobanteRecibido) => void;
+  onBatchUpdateRecibidos?: (records: ComprobanteRecibido[]) => void;
   onDeleteRecibido: (id: string) => void;
   onOpenCruceSri: () => void;
 }
@@ -44,6 +48,7 @@ export function ComprasView({
   issuerRuc,
   onImportRecibidos,
   onUpdateRecibido,
+  onBatchUpdateRecibidos,
   onDeleteRecibido,
   onOpenCruceSri,
 }: ComprasViewProps) {
@@ -54,6 +59,7 @@ export function ComprasView({
   const [creditFilter, setCreditFilter] = useState<CreditFilter>('ALL');
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('ALL');
   const [modalOpen, setModalOpen] = useState(false);
+  const [excelAtsOpen, setExcelAtsOpen] = useState(false);
   const [modalOrigin, setModalOrigin] = useState<'FISICO' | 'DIGITAL'>('FISICO');
   const [editingDoc, setEditingDoc] = useState<ComprobanteRecibido | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -227,6 +233,14 @@ export function ComprasView({
           >
             <ArrowRightLeft className="h-3.5 w-3.5" />
             Cruce SRI
+          </button>
+          <button
+            type="button"
+            onClick={() => setExcelAtsOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-md border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-medium text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
+          >
+            <FileSpreadsheet className="h-3.5 w-3.5" />
+            Excel ATS
           </button>
           <button
             type="button"
@@ -541,8 +555,11 @@ export function ComprasView({
                         >
                           {authShort || '-'}
                         </div>
-                        <div className="text-[10px] text-slate-400">
-                          {r.formaPago ? `Pago ${r.formaPago}` : '—'}
+                        <div
+                          className="text-[10px] text-slate-500"
+                          title={r.formaPago ? `${r.formaPago} · ${getFormaPagoShort(r.formaPago)}` : 'Sin forma de pago definida'}
+                        >
+                          {r.formaPago ? `${r.formaPago} · ${getFormaPagoShort(r.formaPago)}` : '—'}
                         </div>
                       </td>
                       <td className="px-3 py-2.5 text-right font-mono tabular-nums text-slate-700">
@@ -649,6 +666,24 @@ export function ComprasView({
           onUpdateRecibido(record);
           setNotice(
             `Compra ${record.numeroComprobante} actualizada correctamente.`
+          );
+        }}
+      />
+
+      <PurchaseAtsExcelModal
+        open={excelAtsOpen}
+        purchasesToExport={filtered}
+        allRecibidos={recibidos}
+        exportLabel={`${dateFrom || 'inicio'}_${dateTo || 'fin'}`}
+        onClose={() => setExcelAtsOpen(false)}
+        onApplyUpdates={(updatedRecords) => {
+          if (onBatchUpdateRecibidos) {
+            onBatchUpdateRecibidos(updatedRecords);
+          } else {
+            updatedRecords.forEach((rec) => onUpdateRecibido(rec));
+          }
+          setNotice(
+            `Se actualizaron ${updatedRecords.length} compra(s) desde Excel (clasificación crédito IVA / gasto y forma de pago). Ya están reflejadas en F104, ATS y Contabilidad.`
           );
         }}
       />

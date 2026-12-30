@@ -15,6 +15,7 @@ import {
   FileText,
   LayoutDashboard,
   LifeBuoy,
+  Lock,
   LogOut,
   Menu,
   PauseCircle,
@@ -24,6 +25,8 @@ import {
   ShoppingBag,
   Truck,
   Upload,
+  Users,
+  Wallet,
   X,
 } from 'lucide-react';
 import {
@@ -65,14 +68,18 @@ import { SriTxtSyncModal } from './components/SriTxtSyncModal';
 import { InventariosView } from './components/InventariosView';
 import { ComprasView } from './components/ComprasView';
 import { ContabilidadView } from './components/ContabilidadView';
+import { CarteraView } from './components/CarteraView';
+import { NominaView } from './components/NominaView';
 import { PortalMultiempresaView } from './components/PortalMultiempresaView';
 import { PlatformAdminView } from './components/PlatformAdminView';
 import { SupportTicketModal } from './components/SupportTicketModal';
+import { LockedModuleCard } from './components/LockedModuleCard';
 import { isSectionAllowedByPlan, resolveEffectivePlan } from './types/plans';
 
 const NAV_ITEMS: { id: AppSection; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'resumen', label: 'Resumen', icon: LayoutDashboard },
   { id: 'contabilidad', label: 'Contabilidad NIIF', icon: Scale },
+  { id: 'cartera', label: 'Cartera CxC / CxP', icon: Wallet },
   { id: 'facturas', label: 'Facturas', icon: FileText },
   { id: 'notas-credito', label: 'Notas de crédito', icon: FileMinus2 },
   { id: 'retenciones', label: 'Retenciones (07)', icon: FileCheck2 },
@@ -101,6 +108,9 @@ const SECTION_TITLES: Record<AppSection, string> = {
   'declaracion-iva': 'Declaración de IVA (F104)',
   ats: 'Anexo Transaccional Simplificado',
   contabilidad: 'Contabilidad Completa (NIIF)',
+  cartera: 'Cartera (CxC y CxP)',
+  nomina: 'Empresas · Nómina y Talento Humano (IESS)',
+  'portal-multiempresa': 'Empresas · Portal de Cuentas',
   reportes: 'Reportes diarios',
   catalogos: 'Catálogos',
   configuracion: 'Configuración',
@@ -150,6 +160,8 @@ export default function App() {
 
   const inventoryEnabled = effectivePlan.modules.inventarios;
   const fullAccountingEnabled = effectivePlan.modules.contabilidad;
+  const nominaEnabled = effectivePlan.modules.nomina;
+  const portalEnabled = isMultiMode || effectivePlan.modules.portalMultiempresa;
 
   const applyAuthenticatedWorkspace = (cloudData: CloudWorkspacePayload) => {
     if (
@@ -312,7 +324,18 @@ export default function App() {
   const showCertAlert = certStatus.state === 'expired' || certStatus.state === 'expiring';
 
   const openSection = (next: AppSection) => {
-    if (!isSectionAllowedByPlan(next, store.issuer)) return;
+    if (next === 'portal-multiempresa' && portalEnabled) {
+      setMobileMenuOpen(false);
+      setPortalMode(true);
+      return;
+    }
+    if (
+      next !== 'nomina' &&
+      next !== 'portal-multiempresa' &&
+      !isSectionAllowedByPlan(next, store.issuer)
+    ) {
+      return;
+    }
     setSection(next);
     setEditorMode(null);
     setSourceFacturaForNc(null);
@@ -483,6 +506,44 @@ export default function App() {
         </div>
 
         <nav className="flex-1 space-y-0.5 overflow-y-auto px-3 py-4" aria-label="Navegación principal">
+          {/* Sección Empresas: agrupa Portal de Cuentas + Nómina IESS con estado de plan */}
+          <div className="mb-3 rounded-lg border border-slate-200/80 bg-slate-50/70 p-1.5">
+            <div className="flex items-center gap-1.5 px-2 pb-1 pt-0.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+              <Building2 className="h-3 w-3 text-fiscal-700" />
+              Empresas
+            </div>
+            <button
+              type="button"
+              onClick={() => openSection('portal-multiempresa')}
+              className={`flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium whitespace-nowrap transition-colors ${
+                section === 'portal-multiempresa'
+                  ? 'bg-fiscal-50 text-fiscal-700 font-semibold'
+                  : 'text-slate-700 hover:bg-white hover:text-slate-900'
+              }`}
+            >
+              <span className="flex items-center gap-2 truncate">
+                <Building2 className="h-3.5 w-3.5 shrink-0" />
+                Portal de Cuentas
+              </span>
+              {!portalEnabled && <Lock className="h-3 w-3 shrink-0 text-amber-600" aria-label="Requiere upgrade" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => openSection('nomina')}
+              className={`mt-0.5 flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs font-medium whitespace-nowrap transition-colors ${
+                section === 'nomina'
+                  ? 'bg-fiscal-50 text-fiscal-700 font-semibold'
+                  : 'text-slate-700 hover:bg-white hover:text-slate-900'
+              }`}
+            >
+              <span className="flex items-center gap-2 truncate">
+                <Users className="h-3.5 w-3.5 shrink-0" />
+                Nómina IESS
+              </span>
+              {!nominaEnabled && <Lock className="h-3 w-3 shrink-0 text-amber-600" aria-label="Requiere upgrade" />}
+            </button>
+          </div>
+
           {visibleNavItems.map((item) => {
             const Icon = item.icon;
             const active = section === item.id;
@@ -538,19 +599,6 @@ export default function App() {
                 : 'Administrado por tu contador'}
             </div>
           )}
-          {isMultiMode && (
-            <button
-              type="button"
-              onClick={() => {
-                setMobileMenuOpen(false);
-                setPortalMode(true);
-              }}
-              className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-md border border-fiscal-200 bg-fiscal-50 px-2.5 py-1.5 text-[11px] font-semibold text-fiscal-700 hover:bg-fiscal-100"
-            >
-              <Building2 className="h-3.5 w-3.5" />
-              Portal Multiempresa
-            </button>
-          )}
           <button
             type="button"
             onClick={() => {
@@ -558,7 +606,7 @@ export default function App() {
               setSupportDefaultCategory('FALLO_SISTEMA');
               setSupportModalOpen(true);
             }}
-            className={`${isMultiMode ? 'mt-2' : 'mt-3'} flex w-full items-center justify-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50`}
+            className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
           >
             <LifeBuoy className="h-3.5 w-3.5" />
             Soporte técnico
@@ -746,7 +794,10 @@ export default function App() {
                 setDuplicateSource(null);
               }}
             />
-          ) : section === 'resumen' || !isSectionAllowedByPlan(section, store.issuer) ? (
+          ) : section === 'resumen' ||
+            (section !== 'nomina' &&
+              section !== 'portal-multiempresa' &&
+              !isSectionAllowedByPlan(section, store.issuer)) ? (
             <DashboardView
               comprobantes={store.comprobantes}
               recibidos={store.recibidos}
@@ -832,6 +883,7 @@ export default function App() {
               issuerRuc={store.issuer.ruc}
               onImportRecibidos={store.importRecibidos}
               onUpdateRecibido={store.updateRecibido}
+              onBatchUpdateRecibidos={store.updateRecibidosBatch}
               onDeleteRecibido={store.deleteRecibido}
               onOpenCruceSri={() => setSection('cruce-sri')}
             />
@@ -841,6 +893,7 @@ export default function App() {
               recibidos={store.recibidos}
               issuerRuc={store.issuer.ruc}
               onImportRecibidos={store.importRecibidos}
+              onBatchUpdateRecibidos={store.updateRecibidosBatch}
               onDeleteRecibido={store.deleteRecibido}
               onClearRecibidos={store.clearRecibidos}
               onViewVenta={(doc) => setPreviewDoc(doc)}
@@ -869,6 +922,52 @@ export default function App() {
               recibidos={store.recibidos}
               onSaveContabilidad={store.saveContabilidad}
             />
+          ) : section === 'cartera' ? (
+            <CarteraView
+              razonSocial={resolveIssuerDisplayName(store.issuer.nombreComercial, store.issuer.razonSocial)}
+            />
+          ) : section === 'portal-multiempresa' ? (
+            <LockedModuleCard
+              title="Portal de Cuentas / Multiempresa"
+              description="Administra múltiples RUCs desde un solo panel con semaforización de vencimientos SRI, roles de equipo y cambio rápido de empresa."
+              currentPlanName={effectivePlan.planName}
+              requiredPlansLabel="Plan Contador / Multiempresa"
+              features={[
+                'Hasta 5 RUCs base incluidos desde un solo acceso de contador',
+                'Alertas consolidadas de vencimientos SRI, ATS, F103 y F104 por empresa',
+                'Control de equipo multicontador y asignación de roles por RUC',
+                'Módulos tributarios, contables y de nómina según el plan de cada empresa',
+              ]}
+              onRequestUpgrade={() => {
+                setSupportDefaultCategory('PAGO_PLAN');
+                setSupportDefaultSubject(`Solicitud upgrade a Plan Contador / Portal de Cuentas (${store.issuer.ruc})`);
+                setSupportModalOpen(true);
+              }}
+            />
+          ) : section === 'nomina' ? (
+            nominaEnabled ? (
+              <NominaView
+                razonSocial={resolveIssuerDisplayName(store.issuer.nombreComercial, store.issuer.razonSocial)}
+              />
+            ) : (
+              <LockedModuleCard
+                title="Nómina y Talento Humano (IESS)"
+                description="Genera roles de pago Ecuador, aportes IESS personal (9.45%) y patronal (12.15%), provisiones XIII/XIV/vacaciones/fondos de reserva y asiento contable automático."
+                currentPlanName={effectivePlan.planName}
+                requiredPlansLabel="Plan Corporativo NIIF o Plan Contador"
+                features={[
+                  'Ficha de colaboradores, contratos, cuentas bancarias y acumulación de beneficios',
+                  'Cálculo automático con SBU y porcentajes IESS configurables por año desde BD',
+                  'Contabilización automática en partida doble al emitir cada rol de pagos',
+                  'Exportación de rol de pagos e historial protegido por período contable',
+                ]}
+                onRequestUpgrade={() => {
+                  setSupportDefaultCategory('PAGO_PLAN');
+                  setSupportDefaultSubject(`Solicitud upgrade para habilitar Nómina IESS (${store.issuer.ruc})`);
+                  setSupportModalOpen(true);
+                }}
+              />
+            )
           ) : section === 'reportes' ? (
             <DailyReportsView
               issuer={store.issuer}

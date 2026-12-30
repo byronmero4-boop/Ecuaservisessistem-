@@ -52,6 +52,10 @@ export function clearMemorySession(): void {
   memorySessionToken = null;
 }
 
+export function getMemorySessionToken(): string | null {
+  return memorySessionToken;
+}
+
 async function sessionFetch(input: string, init: RequestInit = {}): Promise<Response> {
   if (!memorySessionToken) {
     throw new Error('Tu sesión ha finalizado. Inicia sesión con tu RUC.');
@@ -1644,6 +1648,89 @@ export async function approveAdminActivationTicketApi(ticketId: number): Promise
   );
   if (!res.ok) {
     throw new Error(await parseErrorMessage(res, 'No se pudo aprobar y habilitar el plan.'));
+  }
+  return res.json();
+}
+
+export interface AdminLaborParamItem {
+  anio: number;
+  sbu: number;
+  pctIessPersonal: number;
+  pctIessPatronal: number;
+  pctFondoReserva: number;
+  pctProvXiii: number;
+  pctProvVacaciones: number;
+  vigenteDesde: string;
+  fuenteOficial: string;
+  source: 'parametros_laborales_ecuador' | 'platform_config' | 'fallback_default';
+}
+
+export interface GlobalAuditLogItem {
+  id: number;
+  rucAccountId: number | null;
+  ruc: string | null;
+  razonSocial: string | null;
+  tabla: string;
+  registroId: string | null;
+  accion: string;
+  antesJson: Record<string, unknown> | null;
+  despuesJson: Record<string, unknown> | null;
+  ipAddress: string | null;
+  createdAt: string;
+  actorEmail: string | null;
+  actorName: string | null;
+  esHuerfanoSistema: boolean;
+}
+
+export interface GlobalAuditLogsResponse {
+  filter: 'ALL' | 'OPERATIVOS' | 'HUERFANOS';
+  counts: {
+    total: number;
+    operativos: number;
+    huerfanos: number;
+  };
+  items: GlobalAuditLogItem[];
+}
+
+export async function listAdminLaborParamsApi(): Promise<AdminLaborParamItem[]> {
+  const res = await adminFetch('/api/platform-admin/parametros-laborales');
+  if (!res.ok) {
+    throw new Error(await parseErrorMessage(res, 'No se pudieron cargar los parámetros laborales.'));
+  }
+  const data = (await res.json()) as { items: AdminLaborParamItem[] };
+  return data.items || [];
+}
+
+export async function saveAdminLaborParamApi(payload: {
+  anio: number;
+  sbu: number;
+  pctIessPersonal: number;
+  pctIessPatronal: number;
+  pctFondoReserva: number;
+  pctProvXiii?: number;
+  pctProvVacaciones?: number;
+  vigenteDesde?: string;
+  fuenteOficial?: string;
+}): Promise<AdminLaborParamItem> {
+  const res = await adminFetch('/api/platform-admin/parametros-laborales', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorMessage(res, 'No se pudieron guardar los parámetros laborales.'));
+  }
+  const data = (await res.json()) as { item: AdminLaborParamItem };
+  return data.item;
+}
+
+export async function getAdminGlobalAuditLogsApi(
+  filter: 'ALL' | 'OPERATIVOS' | 'HUERFANOS' = 'ALL',
+  limit = 120
+): Promise<GlobalAuditLogsResponse> {
+  const qs = new URLSearchParams({ filter, limit: String(limit) });
+  const res = await adminFetch(`/api/platform-admin/audit-logs?${qs.toString()}`);
+  if (!res.ok) {
+    throw new Error(await parseErrorMessage(res, 'No se pudo cargar la auditoría global.'));
   }
   return res.json();
 }

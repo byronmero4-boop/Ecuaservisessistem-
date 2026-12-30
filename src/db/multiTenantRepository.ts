@@ -38,6 +38,7 @@ import {
   SessionMeta,
   getWorkspaceById,
 } from './repository.ts';
+import { provisionTenantAccountingDefaults } from './accountingRepository.ts';
 import type { IssuerConfig } from '../types/sri.ts';
 import {
   type BillingCycle,
@@ -1604,6 +1605,10 @@ export async function createCompanyUnderPortfolioUser(
     }
 
     return acc;
+  });
+
+  await provisionTenantAccountingDefaults(created.id).catch((seedErr) => {
+    console.warn('No se pudo sembrar contabilidad base al crear empresa en portafolio:', seedErr);
   });
 
   return {

@@ -422,6 +422,9 @@ export type AppSection =
   | 'declaracion-iva'
   | 'ats'
   | 'contabilidad'
+  | 'cartera'
+  | 'nomina'
+  | 'portal-multiempresa'
   | 'reportes'
   | 'catalogos'
   | 'configuracion';

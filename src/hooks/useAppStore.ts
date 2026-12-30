@@ -1131,6 +1131,21 @@ export function useAppStore(
     [keys.recibidos, pushSlice]
   );
 
+  const updateRecibidosBatch = useCallback(
+    (records: ComprobanteRecibido[]) => {
+      if (records.length === 0) return;
+      const byId = new Map<string, ComprobanteRecibido>();
+      for (const rec of records) byId.set(rec.id, rec);
+      setRecibidosState((prev) => {
+        const next = prev.map((r) => byId.get(r.id) ?? r);
+        writeStorage(keys.recibidos, next);
+        pushSlice('recibidos', next);
+        return next;
+      });
+    },
+    [keys.recibidos, pushSlice]
+  );
+
   const clearRecibidos = useCallback(() => {
     setRecibidosState([]);
     writeStorage(keys.recibidos, []);
@@ -1284,6 +1299,7 @@ export function useAppStore(
     recibidos,
     importRecibidos,
     updateRecibido,
+    updateRecibidosBatch,
     deleteRecibido,
     clearRecibidos,
     comercialDocs,

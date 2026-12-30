@@ -19,6 +19,8 @@ import {
   PlayCircle,
   Plus,
   RefreshCw,
+  Save,
+  ScrollText,
   Search,
   Send,
   ShieldCheck,
@@ -46,6 +48,8 @@ import {
   todayISODate,
 } from '../types/plans';
 import {
+  AdminLaborParamItem,
+  GlobalAuditLogsResponse,
   PaymentBankAccount,
   PlatformAdminStatusResponse,
   PlatformCompanyDiagnostics,
@@ -56,11 +60,13 @@ import {
   approveAdminActivationTicketApi,
   clearMemoryAdminSession,
   deleteUnusedUserAdminApi,
+  getAdminGlobalAuditLogsApi,
   getAdminTicketProofApi,
   getCompanyDiagnosticsApi,
   getPlatformAdminStatusApi,
   getPlatformOverviewApi,
   listAdminBankAccountsApi,
+  listAdminLaborParamsApi,
   listAdminSupportTicketsApi,
   loginPlatformAdminApi,
   logoutPlatformAdminApi,
@@ -68,6 +74,7 @@ import {
   retryFailedSriJobsAdminApi,
   revokeCompanySessionsAdminApi,
   saveAdminBankAccountsApi,
+  saveAdminLaborParamApi,
   setupPlatformAdminApi,
   updateAdminSupportTicketApi,
   updateCompanyPlanApi,
@@ -84,7 +91,7 @@ interface PlatformAdminViewProps {
   onBack: () => void;
 }
 
-type AdminTab = 'empresas' | 'usuarios' | 'soporte';
+type AdminTab = 'empresas' | 'usuarios' | 'soporte' | 'auditoria';
 
 const TICKET_STATUS_META: Record<SupportTicketItem['estado'], { label: string; cls: string }> = {
   ABIERTO: { label: 'Abierto', cls: 'bg-amber-50 text-amber-700 border-amber-200' },
@@ -210,6 +217,27 @@ export function PlatformAdminView({ onBack }: PlatformAdminViewProps) {
     getReadTicketVersions('admin')
   );
 
+  // Global audit log & Ecuador labor parameters (SBU/IESS)
+  const [auditFilter, setAuditFilter] = useState<'ALL' | 'OPERATIVOS' | 'HUERFANOS'>('ALL');
+  const [globalAudit, setGlobalAudit] = useState<GlobalAuditLogsResponse | null>(null);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditError, setAuditError] = useState('');
+  const [laborParams, setLaborParams] = useState<AdminLaborParamItem[]>([]);
+  const [laborLoading, setLaborLoading] = useState(false);
+  const [laborError, setLaborError] = useState('');
+  const [laborSaving, setLaborSaving] = useState(false);
+  const [laborDraft, setLaborDraft] = useState({
+    anio: '2026',
+    sbu: '470.00',
+    pctIessPersonal: '9.45',
+    pctIessPatronal: '12.15',
+    pctFondoReserva: '8.333',
+    pctProvXiii: '8.333',
+    pctProvVacaciones: '4.167',
+    vigenteDesde: '2026-01-01',
+    fuenteOficial: '',
+  });
+
   const showToast = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast((curr) => (curr === msg ? '' : curr)), 4000);
@@ -291,11 +319,120 @@ export function PlatformAdminView({ onBack }: PlatformAdminViewProps) {
     }
   }, []);
 
+  const loadGlobalAudit = useCallback(async (filter: 'ALL' | 'OPERATIVOS' | 'HUERFANOS') => {
+    setAuditLoading(true);
+    setAuditError('');
+    try {
+      const res = await getAdminGlobalAuditLogsApi(filter, 120);
+      setGlobalAudit(res);
+    } catch (err) {
+      setAuditError(err instanceof Error ? err.message : 'No se pudo cargar la auditoría global.');
+    } finally {
+      setAuditLoading(false);
+    }
+  }, []);
+
+  const loadLaborParams = useCallback(async () => {
+    setLaborLoading(true);
+    setLaborError('');
+    try {
+      const items = await listAdminLaborParamsApi();
+      setLaborParams(items);
+      const preferred = items.find((i) => i.anio === 2026) || items[0];
+      if (preferred) {
+        setLaborDraft({
+          anio: String(preferred.anio),
+          sbu: preferred.sbu.toFixed(2),
+          pctIessPersonal: String(preferred.pctIessPersonal),
+          pctIessPatronal: String(preferred.pctIessPatronal),
+          pctFondoReserva: String(preferred.pctFondoReserva),
+          pctProvXiii: String(preferred.pctProvXiii),
+          pctProvVacaciones: String(preferred.pctProvVacaciones),
+          vigenteDesde: preferred.vigenteDesde,
+          fuenteOficial: preferred.fuenteOficial,
+        });
+      }
+    } catch (err) {
+      setLaborError(
+        err instanceof Error ? err.message : 'No se pudieron cargar los parámetros laborales.'
+      );
+    } finally {
+      setLaborLoading(false);
+    }
+  }, []);
+
+  const handleSaveLaborParam = async (e: FormEvent) => {
+    e.preventDefault();
+    setLaborError('');
+    const anio = Math.trunc(Number(laborDraft.anio));
+    const sbu = Number(laborDraft.sbu);
+    const pctIessPersonal = Number(laborDraft.pctIessPersonal);
+    const pctIessPatronal = Number(laborDraft.pctIessPatronal);
+    const pctFondoReserva = Number(laborDraft.pctFondoReserva);
+    const pctProvXiii = Number(laborDraft.pctProvXiii);
+    const pctProvVacaciones = Number(laborDraft.pctProvVacaciones);
+
+    if (!Number.isInteger(anio) || anio < 2020 || anio > 2100) {
+      setLaborError('El año debe ser un entero entre 2020 y 2100.');
+      return;
+    }
+    if (!Number.isFinite(sbu) || sbu <= 0) {
+      setLaborError('El SBU debe ser un valor numérico mayor a 0.');
+      return;
+    }
+    const pcts = [
+      pctIessPersonal,
+      pctIessPatronal,
+      pctFondoReserva,
+      pctProvXiii,
+      pctProvVacaciones,
+    ];
+    if (pcts.some((p) => !Number.isFinite(p) || p < 0 || p > 100)) {
+      setLaborError('Todos los porcentajes IESS y provisiones deben estar entre 0 y 100.');
+      return;
+    }
+
+    setLaborSaving(true);
+    try {
+      const saved = await saveAdminLaborParamApi({
+        anio,
+        sbu,
+        pctIessPersonal,
+        pctIessPatronal,
+        pctFondoReserva,
+        pctProvXiii,
+        pctProvVacaciones,
+        vigenteDesde: laborDraft.vigenteDesde || `${anio}-01-01`,
+        fuenteOficial: laborDraft.fuenteOficial.trim() || 'Actualización Platform Admin',
+      });
+      showToast(`Parámetros laborales ${saved.anio} guardados (SBU $${saved.sbu.toFixed(2)}) y registrados en auditoría.`);
+      await Promise.all([loadLaborParams(), loadGlobalAudit(auditFilter)]);
+    } catch (err) {
+      setLaborError(
+        err instanceof Error ? err.message : 'No se pudieron guardar los parámetros laborales.'
+      );
+    } finally {
+      setLaborSaving(false);
+    }
+  };
+
   useEffect(() => {
     if (adminEmail) {
       void loadAll();
     }
   }, [adminEmail, loadAll]);
+
+  useEffect(() => {
+    if (adminEmail && activeTab === 'auditoria') {
+      void loadGlobalAudit(auditFilter);
+    }
+  }, [adminEmail, activeTab, auditFilter, loadGlobalAudit]);
+
+  useEffect(() => {
+    if (adminEmail && activeTab === 'auditoria') {
+      void loadLaborParams();
+    }
+  }, [adminEmail, activeTab, loadLaborParams]);
 
   const handleAuthSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -1132,6 +1269,11 @@ export function PlatformAdminView({ onBack }: PlatformAdminViewProps) {
                   label: `Servicio Técnico (${tickets.filter((t) => t.estado === 'ABIERTO' || t.estado === 'EN_PROCESO').length})`,
                   icon: LifeBuoy,
                 },
+                {
+                  id: 'auditoria',
+                  label: 'Auditoría y SBU',
+                  icon: ScrollText,
+                },
               ] as const
             ).map((tab) => {
               const Icon = tab.icon;
@@ -1142,6 +1284,10 @@ export function PlatformAdminView({ onBack }: PlatformAdminViewProps) {
                   onClick={() => {
                     setActiveTab(tab.id);
                     if (tab.id === 'soporte') void loadAll();
+                    if (tab.id === 'auditoria') {
+                      void loadLaborParams();
+                      void loadGlobalAudit(auditFilter);
+                    }
                   }}
                   className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
                     activeTab === tab.id
@@ -1156,7 +1302,7 @@ export function PlatformAdminView({ onBack }: PlatformAdminViewProps) {
             })}
           </div>
 
-          {activeTab !== 'soporte' && (
+          {activeTab !== 'soporte' && activeTab !== 'auditoria' && (
             <div className="flex flex-wrap items-center gap-2">
               <div className="relative">
                 <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
@@ -2608,6 +2754,330 @@ export function PlatformAdminView({ onBack }: PlatformAdminViewProps) {
                 </div>
               );
             })()}
+          </div>
+        )}
+
+        {/* TAB 4: Auditoría Global y Parámetros Laborales (SBU / IESS) */}
+        {activeTab === 'auditoria' && (
+          <div className="space-y-6">
+            {/* Parámetros Laborales Ecuador (SBU / IESS) */}
+            <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900">
+                    Parámetros Laborales Ecuador (SBU / IESS)
+                  </h2>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    Actualizables sin redeploy. Cada cambio se valida numéricamente, impacta de inmediato en el cálculo de roles de pago y deja registro inmutable en <span className="font-mono">audit_log</span>.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void loadLaborParams()}
+                  disabled={laborLoading}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${laborLoading ? 'animate-spin' : ''}`} />
+                  Recargar
+                </button>
+              </div>
+
+              {laborError && (
+                <div className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                  {laborError}
+                </div>
+              )}
+
+              <div className="mt-4 grid gap-5 lg:grid-cols-5">
+                <div className="overflow-x-auto rounded-lg border border-slate-200 lg:col-span-3">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                      <tr>
+                        <th className="px-3 py-2">Año</th>
+                        <th className="px-3 py-2 text-right">SBU ($)</th>
+                        <th className="px-3 py-2 text-right">IESS Pers.</th>
+                        <th className="px-3 py-2 text-right">IESS Patr.</th>
+                        <th className="px-3 py-2 text-right">F. Reserva</th>
+                        <th className="px-3 py-2">Fuente</th>
+                        <th className="px-3 py-2 text-right">Acción</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {laborParams.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="px-3 py-6 text-center text-slate-500">
+                            {laborLoading ? 'Cargando parámetros...' : 'Sin registros en parametros_laborales_ecuador.'}
+                          </td>
+                        </tr>
+                      ) : (
+                        laborParams.map((item) => (
+                          <tr key={item.anio} className="hover:bg-slate-50/70">
+                            <td className="px-3 py-2 font-mono font-bold text-slate-900">{item.anio}</td>
+                            <td className="px-3 py-2 text-right font-mono font-semibold text-emerald-700">
+                              ${item.sbu.toFixed(2)}
+                            </td>
+                            <td className="px-3 py-2 text-right font-mono text-slate-700">
+                              {item.pctIessPersonal}%
+                            </td>
+                            <td className="px-3 py-2 text-right font-mono text-slate-700">
+                              {item.pctIessPatronal}%
+                            </td>
+                            <td className="px-3 py-2 text-right font-mono text-slate-700">
+                              {item.pctFondoReserva}%
+                            </td>
+                            <td className="max-w-[180px] truncate px-3 py-2 text-slate-500" title={item.fuenteOficial}>
+                              {item.fuenteOficial}
+                            </td>
+                            <td className="px-3 py-2 text-right">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setLaborDraft({
+                                    anio: String(item.anio),
+                                    sbu: item.sbu.toFixed(2),
+                                    pctIessPersonal: String(item.pctIessPersonal),
+                                    pctIessPatronal: String(item.pctIessPatronal),
+                                    pctFondoReserva: String(item.pctFondoReserva),
+                                    pctProvXiii: String(item.pctProvXiii),
+                                    pctProvVacaciones: String(item.pctProvVacaciones),
+                                    vigenteDesde: item.vigenteDesde,
+                                    fuenteOficial: item.fuenteOficial,
+                                  })
+                                }
+                                className="rounded border border-slate-300 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                              >
+                                Editar
+                              </button>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                <form
+                  onSubmit={handleSaveLaborParam}
+                  className="space-y-3 rounded-lg border border-slate-200 bg-slate-50/70 p-4 lg:col-span-2"
+                >
+                  <div className="text-xs font-bold text-slate-800">
+                    Crear / actualizar vigencia
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-slate-600">Año</label>
+                      <input
+                        type="number"
+                        min={2020}
+                        max={2100}
+                        required
+                        value={laborDraft.anio}
+                        onChange={(e) => setLaborDraft((d) => ({ ...d, anio: e.target.value }))}
+                        className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono focus:border-fiscal-600 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-slate-600">SBU ($ USD)</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0.01"
+                        required
+                        value={laborDraft.sbu}
+                        onChange={(e) => setLaborDraft((d) => ({ ...d, sbu: e.target.value }))}
+                        className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono focus:border-fiscal-600 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-slate-600">IESS Personal (%)</label>
+                      <input
+                        type="number"
+                        step="0.001"
+                        min="0"
+                        max="100"
+                        required
+                        value={laborDraft.pctIessPersonal}
+                        onChange={(e) => setLaborDraft((d) => ({ ...d, pctIessPersonal: e.target.value }))}
+                        className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono focus:border-fiscal-600 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-slate-600">IESS Patronal (%)</label>
+                      <input
+                        type="number"
+                        step="0.001"
+                        min="0"
+                        max="100"
+                        required
+                        value={laborDraft.pctIessPatronal}
+                        onChange={(e) => setLaborDraft((d) => ({ ...d, pctIessPatronal: e.target.value }))}
+                        className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono focus:border-fiscal-600 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-slate-600">Fondo Reserva (%)</label>
+                      <input
+                        type="number"
+                        step="0.001"
+                        min="0"
+                        max="100"
+                        required
+                        value={laborDraft.pctFondoReserva}
+                        onChange={(e) => setLaborDraft((d) => ({ ...d, pctFondoReserva: e.target.value }))}
+                        className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono focus:border-fiscal-600 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-slate-600">Vigente desde</label>
+                      <input
+                        type="date"
+                        value={laborDraft.vigenteDesde}
+                        onChange={(e) => setLaborDraft((d) => ({ ...d, vigenteDesde: e.target.value }))}
+                        className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono focus:border-fiscal-600 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-medium text-slate-600">Fuente oficial / acuerdo MDT</label>
+                    <input
+                      type="text"
+                      value={laborDraft.fuenteOficial}
+                      onChange={(e) => setLaborDraft((d) => ({ ...d, fuenteOficial: e.target.value }))}
+                      placeholder="Ej. Acuerdo Ministerial MDT-2026-..."
+                      className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-fiscal-600 focus:outline-none"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={laborSaving}
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-md bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-60"
+                  >
+                    {laborSaving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+                    Guardar y auditar
+                  </button>
+                </form>
+              </div>
+            </section>
+
+            {/* Auditoría Global Inmutable */}
+            <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900">
+                    Auditoría Global (<span className="font-mono">audit_log</span> inmutable)
+                  </h2>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    Protegida por <span className="font-mono">trg_audit_immutable</span>. Las vistas de cada empresa excluyen automáticamente filas con <span className="font-mono">ruc_account_id = NULL</span>; aquí puedes inspeccionarlas por separado.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { id: 'ALL', label: `Todos (${globalAudit?.counts.total ?? 0})` },
+                      { id: 'OPERATIVOS', label: `Operativos (${globalAudit?.counts.operativos ?? 0})` },
+                      { id: 'HUERFANOS', label: `Huérfanos / Sistema (${globalAudit?.counts.huerfanos ?? 0})` },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setAuditFilter(f.id)}
+                      className={`rounded-md border px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
+                        auditFilter === f.id
+                          ? 'border-slate-900 bg-slate-900 text-white'
+                          : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => void loadGlobalAudit(auditFilter)}
+                    disabled={auditLoading}
+                    className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${auditLoading ? 'animate-spin' : ''}`} />
+                  </button>
+                </div>
+              </div>
+
+              {auditError && (
+                <div className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                  {auditError}
+                </div>
+              )}
+
+              <div className="mt-4 overflow-x-auto rounded-lg border border-slate-200">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                    <tr>
+                      <th className="px-3 py-2">Fecha</th>
+                      <th className="px-3 py-2">Origen</th>
+                      <th className="px-3 py-2">Empresa / RUC</th>
+                      <th className="px-3 py-2">Tabla</th>
+                      <th className="px-3 py-2">Acción</th>
+                      <th className="px-3 py-2">Registro</th>
+                      <th className="px-3 py-2">Actor</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {!globalAudit || globalAudit.items.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="px-3 py-8 text-center text-slate-500">
+                          {auditLoading ? 'Cargando registros de auditoría...' : 'No hay registros para este filtro.'}
+                        </td>
+                      </tr>
+                    ) : (
+                      globalAudit.items.map((row) => (
+                        <tr key={row.id} className={row.esHuerfanoSistema ? 'bg-amber-50/30' : 'hover:bg-slate-50/70'}>
+                          <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-slate-600">
+                            {new Date(row.createdAt).toLocaleString('es-EC')}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2">
+                            {row.esHuerfanoSistema ? (
+                              <span className="inline-flex items-center rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                                HUÉRFANO / SISTEMA
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+                                OPERATIVO
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2 text-[11px]">
+                            {row.esHuerfanoSistema ? (
+                              <span className="font-mono text-slate-400">ruc_account_id: NULL</span>
+                            ) : (
+                              <div>
+                                <div className="font-semibold text-slate-800">
+                                  {row.razonSocial || `Tenant #${row.rucAccountId}`}
+                                </div>
+                                <div className="font-mono text-slate-500">{row.ruc || '—'}</div>
+                              </div>
+                            )}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-slate-700">
+                            {row.tabla}
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2">
+                            <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-800">
+                              {row.accion}
+                            </span>
+                          </td>
+                          <td className="whitespace-nowrap px-3 py-2 font-mono text-[11px] text-slate-600">
+                            {row.registroId || '—'}
+                          </td>
+                          <td className="max-w-[180px] truncate px-3 py-2 text-[11px] text-slate-600" title={row.actorEmail || ''}>
+                            {row.actorEmail || row.actorName || (row.despuesJson && typeof row.despuesJson.actualizadoPor === 'string' ? String(row.despuesJson.actualizadoPor) : '—')}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </section>
           </div>
         )}
       </main>

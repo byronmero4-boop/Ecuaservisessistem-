@@ -6,6 +6,8 @@ import {
   Copy,
   Download,
   FileSpreadsheet,
+  FileText,
+  Printer,
   Upload,
 } from 'lucide-react';
 import { Comprobante, ComprobanteRecibido, IssuerConfig } from '../types/sri';
@@ -19,7 +21,7 @@ interface AtsViewProps {
   onOpenSalesImport?: () => void;
 }
 
-type AtsTab = 'resumen' | 'compras' | 'ventas' | 'anulados' | 'xml';
+type AtsTab = 'talon' | 'compras' | 'ventas' | 'anulados' | 'xml';
 
 const MONTH_OPTIONS = [
   { value: 1, label: '01 — Enero' },
@@ -36,6 +38,10 @@ const MONTH_OPTIONS = [
   { value: 12, label: '12 — Diciembre' },
 ];
 
+function fmtTalon(value: number): string {
+  return Number.isFinite(value) ? value.toFixed(2) : '0.00';
+}
+
 export function AtsView({ issuer, comprobantes, recibidos, onOpenSalesImport }: AtsViewProps) {
   const now = new Date();
   const currentYear = now.getFullYear();
@@ -43,7 +49,7 @@ export function AtsView({ issuer, comprobantes, recibidos, onOpenSalesImport }: 
 
   const [year, setYear] = useState<number>(currentYear);
   const [month, setMonth] = useState<number>(currentMonth);
-  const [tab, setTab] = useState<AtsTab>('resumen');
+  const [tab, setTab] = useState<AtsTab>('talon');
   const [copiedXml, setCopiedXml] = useState(false);
 
   const ats = useMemo(
@@ -52,42 +58,9 @@ export function AtsView({ issuer, comprobantes, recibidos, onOpenSalesImport }: 
   );
 
   const yearOptions = Array.from({ length: 4 }, (_, i) => currentYear - 2 + i);
-
-  const xmlFileName = `AT_${ats.monthStr}${ats.year}.xml`;
-
-  const totalsCompras = useMemo(() => {
-    return ats.compras.reduce(
-      (acc, c) => {
-        const sign = c.tipoComprobante === '04' ? -1 : 1;
-        return {
-          base0: acc.base0 + sign * c.baseImponible,
-          baseGrav: acc.baseGrav + sign * c.baseImpGrav,
-          iva: acc.iva + sign * c.montoIva,
-        };
-      },
-      { base0: 0, baseGrav: 0, iva: 0 }
-    );
-  }, [ats.compras]);
-
-  const totalsVentas = useMemo(() => {
-    return ats.ventas.reduce(
-      (acc, v) => {
-        const sign = v.tipoComprobante === '04' ? -1 : 1;
-        return {
-          base0: acc.base0 + sign * v.baseImponible,
-          baseGrav: acc.baseGrav + sign * v.baseImpGrav,
-          iva: acc.iva + sign * v.montoIva,
-          retIva: acc.retIva + v.valorRetIva,
-          retRenta: acc.retRenta + v.valorRetRenta,
-        };
-      },
-      { base0: 0, baseGrav: 0, iva: 0, retIva: 0, retRenta: 0 }
-    );
-  }, [ats.ventas]);
-
-  const validRuc = /^\d{13}$/.test(issuer.ruc.trim());
-  const validRazonSocial = ats.razonSocial.length >= 3;
-  const authIssues = ats.compras.filter((c) => c.autorizacion === '0000000000').length;
+  const xmlFileName = `AT${ats.monthStr}${ats.year}.xml`;
+  const zipFileName = `AT${ats.monthStr}${ats.year}.zip`;
+  const talon = ats.talonResumen;
 
   const handleCopyXml = async () => {
     try {
@@ -105,24 +78,25 @@ export function AtsView({ issuer, comprobantes, recibidos, onOpenSalesImport }: 
   };
 
   const tabs: { id: AtsTab; label: string; count?: number }[] = [
-    { id: 'resumen', label: 'Resumen' },
+    { id: 'talon', label: 'Talón Resumen' },
     { id: 'compras', label: 'Compras', count: ats.compras.length },
     { id: 'ventas', label: 'Ventas', count: ats.ventas.length },
     { id: 'anulados', label: 'Anulados', count: ats.anulados.length },
     { id: 'xml', label: 'XML ATS' },
   ];
 
+  const hasWarnings = ats.warnings.length > 0;
+
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+    <div className="space-y-5">
+      {/* Header (hidden on print) */}
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between print:hidden">
         <div>
           <h1 className="text-xl font-bold tracking-tight text-slate-900">
             Anexo Transaccional Simplificado (ATS)
           </h1>
           <p className="mt-1 text-xs text-slate-500">
-            Genera el archivo XML oficial del período con compras, ventas agrupadas, retenciones y
-            anulados.
+            Verifica el Talón Resumen antes de generar el archivo XML oficial ({xmlFileName}).
           </p>
         </div>
 
@@ -137,6 +111,14 @@ export function AtsView({ issuer, comprobantes, recibidos, onOpenSalesImport }: 
               Subir ventas (Excel)
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+          >
+            <Printer className="h-3.5 w-3.5" />
+            Imprimir talón
+          </button>
           <button
             type="button"
             onClick={() => exportAtsSummaryCsv(ats)}
@@ -156,8 +138,8 @@ export function AtsView({ issuer, comprobantes, recibidos, onOpenSalesImport }: 
         </div>
       </div>
 
-      {/* Period Filter */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white p-3.5">
+      {/* Period Filter (hidden on print) */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white p-3.5 print:hidden">
         <div className="flex flex-wrap items-center gap-3">
           <select
             value={year}
@@ -184,67 +166,30 @@ export function AtsView({ issuer, comprobantes, recibidos, onOpenSalesImport }: 
               </option>
             ))}
           </select>
+
+          {hasWarnings ? (
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-700">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              {ats.warnings.length} observación(es) previa(s)
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700">
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+              Validaciones básicas OK
+            </span>
+          )}
         </div>
 
         <div className="text-xs text-slate-500">
-          Archivo:{' '}
-          <span className="font-mono font-semibold text-slate-800">{xmlFileName}</span>
-        </div>
-      </div>
-
-      {/* KPI Strip */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <div className="rounded-lg border border-slate-200 bg-white p-4">
-          <div className="text-[11px] font-medium uppercase tracking-wider text-slate-500">
-            Compras (&lt;detalleCompras&gt;)
-          </div>
-          <div className="mt-1.5 font-mono text-2xl font-bold tabular-nums text-slate-900">
-            {ats.compras.length}
-          </div>
-          <div className="mt-1 font-mono text-xs tabular-nums text-slate-500">
-            Base neta {formatMoney(totalsCompras.base0 + totalsCompras.baseGrav)}
-          </div>
-        </div>
-
-        <div className="rounded-lg border border-slate-200 bg-white p-4">
-          <div className="text-[11px] font-medium uppercase tracking-wider text-slate-500">
-            Ventas agrupadas (&lt;detalleVentas&gt;)
-          </div>
-          <div className="mt-1.5 font-mono text-2xl font-bold tabular-nums text-slate-900">
-            {ats.ventas.length}
-          </div>
-          <div className="mt-1 font-mono text-xs tabular-nums text-slate-500">
-            IVA {formatMoney(totalsVentas.iva)}
-          </div>
-        </div>
-
-        <div className="rounded-lg border border-slate-200 bg-white p-4">
-          <div className="text-[11px] font-medium uppercase tracking-wider text-slate-500">
-            Total ventas (&lt;totalVentas&gt;)
-          </div>
-          <div className="mt-1.5 font-mono text-2xl font-bold tabular-nums text-fiscal-700">
-            {formatMoney(ats.totalVentas)}
-          </div>
-          <div className="mt-1 text-xs text-slate-500">Establecimiento {ats.numEstabRuc}</div>
-        </div>
-
-        <div className="rounded-lg border border-slate-200 bg-white p-4">
-          <div className="text-[11px] font-medium uppercase tracking-wider text-slate-500">
-            Anulados (&lt;detalleAnulados&gt;)
-          </div>
-          <div className="mt-1.5 font-mono text-2xl font-bold tabular-nums text-slate-900">
-            {ats.anulados.length}
-          </div>
-          <div className="mt-1 text-xs text-slate-500">
-            Ret. IVA {formatMoney(totalsVentas.retIva)} · Renta{' '}
-            {formatMoney(totalsVentas.retRenta)}
-          </div>
+          XML: <span className="font-mono font-semibold text-slate-800">{xmlFileName}</span>
+          <span className="mx-1.5 text-slate-300">|</span>
+          Paquete SRI: <span className="font-mono font-semibold text-slate-800">{zipFileName}</span>
         </div>
       </div>
 
       {/* Sub-tabs */}
-      <div className="overflow-hidden rounded-lg border border-slate-200 bg-white">
-        <div className="flex overflow-x-auto border-b border-slate-200 px-2">
+      <div className="overflow-hidden rounded-lg border border-slate-200 bg-white print:border-0 print:shadow-none">
+        <div className="flex overflow-x-auto border-b border-slate-200 px-2 print:hidden">
           {tabs.map((t) => {
             const active = tab === t.id;
             return (
@@ -269,129 +214,419 @@ export function AtsView({ issuer, comprobantes, recibidos, onOpenSalesImport }: 
           })}
         </div>
 
-        {tab === 'resumen' && (
-          <div className="grid grid-cols-1 gap-6 p-5 lg:grid-cols-2">
-            <div>
-              <h2 className="text-sm font-semibold text-slate-900">Validación previa al envío</h2>
-              <p className="mt-0.5 text-xs text-slate-500">
-                Verificaciones básicas requeridas por el DIMM Anexos / portal SRI.
+        {/* TALÓN RESUMEN — Previsualización previa a generar ATS */}
+        {tab === 'talon' && (
+          <div className="space-y-6 p-4 sm:p-6 print:p-0">
+            {/* Printable Talón Resumen Sheet */}
+            <div className="mx-auto max-w-5xl rounded-md border border-slate-300 bg-white p-5 sm:p-8 print:max-w-none print:border-0 print:p-2">
+              {/* Top Header matching SRI Talón Resumen structure */}
+              <div className="grid grid-cols-1 items-center gap-4 pb-5 sm:grid-cols-[180px_1fr_180px]">
+                <div className="flex items-center justify-center sm:justify-start">
+                  <div className="flex flex-col items-center rounded border-2 border-[#005ca9] px-4 py-2 text-center">
+                    <div className="flex items-center gap-1.5 text-[#005ca9]">
+                      <FileText className="h-5 w-5" />
+                      <span className="text-lg font-extrabold tracking-tight">ATS</span>
+                    </div>
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-600">
+                      Previsualización
+                    </span>
+                  </div>
+                </div>
+
+                <div className="text-center text-xs leading-relaxed text-slate-900">
+                  <div className="text-sm font-bold uppercase tracking-wide">TALÓN RESUMEN</div>
+                  <div className="font-bold uppercase">PREVISUALIZACIÓN ANEXO TRANSACCIONAL</div>
+                  <div className="text-[11px] text-slate-500">
+                    Formato de verificación previo al DIMM / SRI
+                  </div>
+                  <div className="mt-1 font-semibold uppercase">{ats.razonSocial || 'SIN RAZÓN SOCIAL'}</div>
+                  <div className="font-mono tabular-nums">RUC: {ats.rucInformante}</div>
+                  <div className="font-mono tabular-nums">Período: {talon.periodoLabel}</div>
+                  <div className="font-mono text-[11px] tabular-nums text-slate-600">
+                    Fecha de Generación: {talon.generatedAt}
+                  </div>
+                </div>
+
+                <div className="hidden sm:block" />
+              </div>
+
+              <p className="mb-4 text-xs text-slate-800">
+                Certifico que la información contenida en el medio magnético del Anexo Transaccional
+                para el período <span className="font-mono font-semibold">{talon.periodoLabel}</span>
+                , es fiel reflejo del siguiente reporte:
               </p>
 
-              <ul className="mt-4 space-y-2.5 text-xs">
-                <li className="flex items-start gap-2.5 rounded-md border border-slate-200 p-3">
-                  {validRuc ? (
-                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-                  ) : (
-                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-                  )}
+              {/* TABLE 1: COMPRAS */}
+              <div className="overflow-x-auto border border-slate-300">
+                <div className="bg-[#0066b3] px-3 py-1 text-center text-[11px] font-bold uppercase tracking-wider text-white">
+                  COMPRAS
+                </div>
+                <table className="w-full min-w-[680px] border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-300 bg-[#d9eaf0] text-[11px] font-bold text-slate-900">
+                      <th className="w-16 border-r border-slate-300 px-2.5 py-1.5 text-center">
+                        Cod.
+                      </th>
+                      <th className="border-r border-slate-300 px-2.5 py-1.5 text-center">
+                        Transacción
+                      </th>
+                      <th className="w-28 border-r border-slate-300 px-2.5 py-1.5 text-center">
+                        No. Registros
+                      </th>
+                      <th className="w-32 border-r border-slate-300 px-2.5 py-1.5 text-center">
+                        BI tarifa 0%
+                      </th>
+                      <th className="w-40 border-r border-slate-300 px-2.5 py-1.5 text-center">
+                        BI tarifa diferente 0%
+                      </th>
+                      <th className="w-36 border-r border-slate-300 px-2.5 py-1.5 text-center">
+                        BI No Objeto IVA
+                      </th>
+                      <th className="w-28 px-2.5 py-1.5 text-center">Valor IVA</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {talon.comprasByTipo.length === 0 ? (
+                      <tr className="border-b border-slate-300">
+                        <td colSpan={7} className="px-3 py-3 text-center text-slate-500">
+                          Sin compras registradas en {talon.periodoLabel}.
+                        </td>
+                      </tr>
+                    ) : (
+                      talon.comprasByTipo.map((row) => (
+                        <tr key={row.cod} className="border-b border-slate-300 text-slate-900">
+                          <td className="border-r border-slate-300 px-2.5 py-1.5 text-center font-mono tabular-nums">
+                            {row.cod}
+                          </td>
+                          <td className="border-r border-slate-300 px-2.5 py-1.5 text-center">
+                            {row.transaccion}
+                          </td>
+                          <td className="border-r border-slate-300 px-2.5 py-1.5 text-center font-mono tabular-nums">
+                            {row.numRegistros}
+                          </td>
+                          <td className="border-r border-slate-300 px-2.5 py-1.5 text-center font-mono tabular-nums">
+                            {fmtTalon(row.bi0)}
+                          </td>
+                          <td className="border-r border-slate-300 px-2.5 py-1.5 text-center font-mono tabular-nums">
+                            {fmtTalon(row.biGrav)}
+                          </td>
+                          <td className="border-r border-slate-300 px-2.5 py-1.5 text-center font-mono tabular-nums">
+                            {fmtTalon(row.biNoObj)}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-center font-mono tabular-nums">
+                            {fmtTalon(row.iva)}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                    <tr className="bg-slate-50 font-bold text-slate-950">
+                      <td
+                        colSpan={3}
+                        className="border-r border-slate-300 px-3 py-1.5 text-right uppercase"
+                      >
+                        TOTAL:
+                      </td>
+                      <td className="border-r border-slate-300 px-2.5 py-1.5 text-center font-mono tabular-nums">
+                        {fmtTalon(talon.comprasTotal.bi0)}
+                      </td>
+                      <td className="border-r border-slate-300 px-2.5 py-1.5 text-center font-mono tabular-nums">
+                        {fmtTalon(talon.comprasTotal.biGrav)}
+                      </td>
+                      <td className="border-r border-slate-300 px-2.5 py-1.5 text-center font-mono tabular-nums">
+                        {fmtTalon(talon.comprasTotal.biNoObj)}
+                      </td>
+                      <td className="px-2.5 py-1.5 text-center font-mono tabular-nums">
+                        {fmtTalon(talon.comprasTotal.iva)}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Section Banner: RESUMEN DE RETENCIONES - AGENTE DE RETENCION */}
+              <div className="mt-4 bg-[#b9b9b9] px-3 py-1.5 text-center text-[11px] font-bold uppercase tracking-wider text-slate-900">
+                RESUMEN DE RETENCIONES - AGENTE DE RETENCION
+              </div>
+
+              {/* TABLE 2: RETENCION EN LA FUENTE DE IMPUESTO A LA RENTA */}
+              <div className="mt-3 overflow-x-auto border border-slate-300">
+                <div className="bg-[#0066b3] px-3 py-1 text-center text-[11px] font-bold uppercase tracking-wider text-white">
+                  RETENCION EN LA FUENTE DE IMPUESTO A LA RENTA
+                </div>
+                <table className="w-full min-w-[680px] border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-300 bg-[#d9eaf0] text-[11px] font-bold text-slate-900">
+                      <th className="w-16 border-r border-slate-300 px-2.5 py-1.5 text-center">
+                        Cod.
+                      </th>
+                      <th className="border-r border-slate-300 px-2.5 py-1.5 text-center">
+                        Concepto de Retención
+                      </th>
+                      <th className="w-28 border-r border-slate-300 px-2.5 py-1.5 text-center">
+                        No. Registros
+                      </th>
+                      <th className="w-36 border-r border-slate-300 px-2.5 py-1.5 text-center">
+                        Base Imponible
+                      </th>
+                      <th className="w-32 px-2.5 py-1.5 text-center">Valor Retenido</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {talon.retencionesIr.length === 0 ? (
+                      <tr className="border-b border-slate-300">
+                        <td colSpan={5} className="px-3 py-3 text-center text-slate-500">
+                          Sin registros de retención IR en {talon.periodoLabel}.
+                        </td>
+                      </tr>
+                    ) : (
+                      talon.retencionesIr.map((row) => (
+                        <tr key={row.cod} className="border-b border-slate-300 text-slate-900">
+                          <td className="border-r border-slate-300 px-2.5 py-1.5 text-center font-mono tabular-nums">
+                            {row.cod}
+                          </td>
+                          <td className="border-r border-slate-300 px-2.5 py-1.5 text-center">
+                            {row.concepto}
+                          </td>
+                          <td className="border-r border-slate-300 px-2.5 py-1.5 text-center font-mono tabular-nums">
+                            {row.numRegistros}
+                          </td>
+                          <td className="border-r border-slate-300 px-2.5 py-1.5 text-center font-mono tabular-nums">
+                            {fmtTalon(row.baseImponible)}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-center font-mono tabular-nums">
+                            {fmtTalon(row.valorRetenido)}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                    <tr className="bg-slate-50 font-bold text-slate-950">
+                      <td
+                        colSpan={3}
+                        className="border-r border-slate-300 px-3 py-1.5 text-right uppercase"
+                      >
+                        TOTAL:
+                      </td>
+                      <td className="border-r border-slate-300 px-2.5 py-1.5 text-center font-mono tabular-nums">
+                        {fmtTalon(talon.retencionesIrTotal.baseImponible)}
+                      </td>
+                      <td className="px-2.5 py-1.5 text-center font-mono tabular-nums">
+                        {fmtTalon(talon.retencionesIrTotal.valorRetenido)}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              {/* TABLE 3: RETENCION EN LA FUENTE DE IVA */}
+              <div className="mt-4 overflow-x-auto border border-slate-300">
+                <div className="bg-[#0066b3] px-3 py-1 text-center text-[11px] font-bold uppercase tracking-wider text-white">
+                  RETENCION EN LA FUENTE DE IVA
+                </div>
+                <table className="w-full min-w-[520px] border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-300 bg-[#d9eaf0] text-[11px] font-bold text-slate-900">
+                      <th className="w-40 border-r border-slate-300 px-2.5 py-1.5 text-center">
+                        Operación
+                      </th>
+                      <th className="border-r border-slate-300 px-2.5 py-1.5 text-center">
+                        Concepto de Retención
+                      </th>
+                      <th className="w-40 px-2.5 py-1.5 text-center">Valor Retenido</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {talon.retencionesIva.map((row) => (
+                      <tr key={row.porcentaje} className="border-b border-slate-300 text-slate-900">
+                        <td className="border-r border-slate-300 px-2.5 py-1.5 text-center">
+                          {row.operacion}
+                        </td>
+                        <td className="border-r border-slate-300 px-2.5 py-1.5 text-center">
+                          {row.concepto}
+                        </td>
+                        <td className="px-2.5 py-1.5 text-center font-mono tabular-nums">
+                          {fmtTalon(row.valorRetenido)}
+                        </td>
+                      </tr>
+                    ))}
+                    <tr className="bg-slate-50 font-bold text-slate-950">
+                      <td
+                        colSpan={2}
+                        className="border-r border-slate-300 px-3 py-1.5 text-right uppercase"
+                      >
+                        TOTAL:
+                      </td>
+                      <td className="px-2.5 py-1.5 text-center font-mono tabular-nums">
+                        {fmtTalon(talon.retencionesIvaTotal)}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              {/* TABLE 4: VENTAS (Cruce informativo E vs F) */}
+              <div className="mt-4 overflow-x-auto border border-slate-300">
+                <div className="bg-[#0066b3] px-3 py-1 text-center text-[11px] font-bold uppercase tracking-wider text-white">
+                  VENTAS (INFORMATIVO: EMISIÓN FÍSICA Y ELECTRÓNICA)
+                </div>
+                <table className="w-full min-w-[760px] border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-300 bg-[#d9eaf0] text-[11px] font-bold text-slate-900">
+                      <th className="w-14 border-r border-slate-300 px-2 py-1.5 text-center">
+                        Cod.
+                      </th>
+                      <th className="border-r border-slate-300 px-2 py-1.5 text-center">
+                        Transacción
+                      </th>
+                      <th className="w-16 border-r border-slate-300 px-2 py-1.5 text-center">
+                        Tipo
+                      </th>
+                      <th className="w-24 border-r border-slate-300 px-2 py-1.5 text-center">
+                        No. Comp.
+                      </th>
+                      <th className="w-24 border-r border-slate-300 px-2 py-1.5 text-center">
+                        BI 0%
+                      </th>
+                      <th className="w-28 border-r border-slate-300 px-2 py-1.5 text-center">
+                        BI dif. 0%
+                      </th>
+                      <th className="w-24 border-r border-slate-300 px-2 py-1.5 text-center">
+                        Valor IVA
+                      </th>
+                      <th className="w-24 border-r border-slate-300 px-2 py-1.5 text-center">
+                        Ret. IVA
+                      </th>
+                      <th className="w-24 px-2 py-1.5 text-center">Ret. Renta</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {talon.ventasByTipo.length === 0 ? (
+                      <tr className="border-b border-slate-300">
+                        <td colSpan={9} className="px-3 py-3 text-center text-slate-500">
+                          Sin ventas registradas en {talon.periodoLabel}.
+                        </td>
+                      </tr>
+                    ) : (
+                      talon.ventasByTipo.map((row) => (
+                        <tr
+                          key={`${row.cod}-${row.tipoEmision}`}
+                          className="border-b border-slate-300 text-slate-900"
+                        >
+                          <td className="border-r border-slate-300 px-2 py-1.5 text-center font-mono tabular-nums">
+                            {row.cod}
+                          </td>
+                          <td className="border-r border-slate-300 px-2 py-1.5 text-center">
+                            {row.transaccion}
+                          </td>
+                          <td className="border-r border-slate-300 px-2 py-1.5 text-center font-mono">
+                            {row.tipoEmision}
+                          </td>
+                          <td className="border-r border-slate-300 px-2 py-1.5 text-center font-mono tabular-nums">
+                            {row.numRegistros}
+                          </td>
+                          <td className="border-r border-slate-300 px-2 py-1.5 text-center font-mono tabular-nums">
+                            {fmtTalon(row.bi0)}
+                          </td>
+                          <td className="border-r border-slate-300 px-2 py-1.5 text-center font-mono tabular-nums">
+                            {fmtTalon(row.biGrav)}
+                          </td>
+                          <td className="border-r border-slate-300 px-2 py-1.5 text-center font-mono tabular-nums">
+                            {fmtTalon(row.iva)}
+                          </td>
+                          <td className="border-r border-slate-300 px-2 py-1.5 text-center font-mono tabular-nums">
+                            {fmtTalon(row.retIva)}
+                          </td>
+                          <td className="px-2 py-1.5 text-center font-mono tabular-nums">
+                            {fmtTalon(row.retRenta)}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 px-3 py-2 text-[11px] text-slate-700">
                   <div>
-                    <div className="font-medium text-slate-900">
-                      RUC informante: <span className="font-mono">{ats.rucInformante}</span>
-                    </div>
-                    <div className="text-slate-500">
-                      {validRuc
-                        ? 'Cumple formato de 13 dígitos.'
-                        : 'Corrige el RUC en Configuración antes de subir el XML.'}
+                    <span className="font-semibold">Cabecera XML &lt;totalVentas&gt; (solo F):</span>{' '}
+                    <span className="font-mono font-bold text-slate-950">
+                      {fmtTalon(talon.ventasFisicasTotal)}
+                    </span>
+                    <span className="mx-2 text-slate-300">|</span>
+                    <span className="font-semibold">Estab. ({ats.numEstabRuc}):</span>{' '}
+                    <span className="font-mono font-bold text-slate-950">
+                      {fmtTalon(talon.ventasFisicasTotal)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="font-semibold">Ventas electrónicas (E, cruce F104):</span>{' '}
+                    <span className="font-mono font-bold text-fiscal-700">
+                      {fmtTalon(talon.ventasElectronicasTotal)}
+                    </span>
+                    <span className="mx-2 text-slate-300">|</span>
+                    <span className="font-semibold">Anulados:</span>{' '}
+                    <span className="font-mono font-bold text-slate-950">{talon.anuladosTotal}</span>
+                  </div>
+                </div>
+              </div>
+
+              <p className="mt-3 text-[11px] text-slate-500">
+                Nota: Según la Ficha Técnica ATS del SRI, los comprobantes electrónicos (
+                <span className="font-mono">tipoEmision = E</span>) no se suman en{' '}
+                <span className="font-mono">&lt;totalVentas&gt;</span> ni{' '}
+                <span className="font-mono">&lt;ventasEstab&gt;</span> (deben marcar{' '}
+                <span className="font-mono">0.00</span> si toda tu facturación es electrónica). Las
+                compras sin retención de IR se reportan automáticamente bajo el código{' '}
+                <span className="font-mono font-semibold">332</span>.
+              </p>
+            </div>
+
+            {/* Pre-generation Validation Checklist (hidden on print) */}
+            <div className="mx-auto max-w-5xl space-y-3 print:hidden">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    Validación previa (Ficha Técnica ATS)
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Revisa estos puntos antes de descargar <span className="font-mono">{xmlFileName}</span>, validarlo en DIMM Anexos y comprimirlo como <span className="font-mono">{zipFileName}</span>.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadTextFile(xmlFileName, ats.xml, 'application/xml;charset=utf-8')
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-md bg-fiscal-700 px-3.5 py-2 text-xs font-medium text-white hover:bg-fiscal-800 whitespace-nowrap"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Confirmar y descargar XML
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+                {ats.checks.map((chk) => (
+                  <div
+                    key={chk.id}
+                    className="flex items-start gap-2.5 rounded-md border border-slate-200 bg-white p-3 text-xs"
+                  >
+                    {chk.ok ? (
+                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                    ) : (
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                    )}
+                    <div>
+                      <div className="font-medium text-slate-900">{chk.label}</div>
+                      <div className="text-slate-500">{chk.detail}</div>
                     </div>
                   </div>
-                </li>
+                ))}
+              </div>
 
-                <li className="flex items-start gap-2.5 rounded-md border border-slate-200 p-3">
-                  {validRazonSocial ? (
-                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-                  ) : (
-                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-                  )}
-                  <div>
-                    <div className="font-medium text-slate-900">
-                      Razón social normalizada (sin tildes ni símbolos)
-                    </div>
-                    <div className="font-mono text-[11px] text-slate-500">{ats.razonSocial}</div>
-                  </div>
-                </li>
-
-                <li className="flex items-start gap-2.5 rounded-md border border-slate-200 p-3">
-                  {authIssues === 0 ? (
-                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-                  ) : (
-                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-                  )}
-                  <div>
-                    <div className="font-medium text-slate-900">
-                      Autorizaciones de compras recibidas
-                    </div>
-                    <div className="text-slate-500">
-                      {authIssues === 0
-                        ? 'Todas las compras cuentan con autorización de 10 a 49 dígitos.'
-                        : `${authIssues} registro(s) sin clave/autorización completa; revisa el archivo importado en Cruce SRI.`}
-                    </div>
-                  </div>
-                </li>
-              </ul>
-
-              {ats.warnings.length > 0 && (
-                <div className="mt-4 space-y-1.5 rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+              {hasWarnings && (
+                <div className="space-y-1 rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
                   {ats.warnings.map((w, idx) => (
-                    <div key={idx}>{w}</div>
+                    <div key={idx}>• {w}</div>
                   ))}
                 </div>
               )}
-            </div>
-
-            <div>
-              <h2 className="text-sm font-semibold text-slate-900">
-                Totales de cabecera XML (&lt;iva&gt;)
-              </h2>
-              <dl className="mt-4 divide-y divide-slate-100 rounded-md border border-slate-200 text-xs">
-                <div className="flex justify-between px-4 py-2.5">
-                  <dt className="text-slate-600">Período fiscal</dt>
-                  <dd className="font-mono font-semibold tabular-nums text-slate-900">
-                    {ats.monthStr}/{ats.year}
-                  </dd>
-                </div>
-                <div className="flex justify-between px-4 py-2.5">
-                  <dt className="text-slate-600">Establecimientos RUC</dt>
-                  <dd className="font-mono font-semibold tabular-nums text-slate-900">
-                    {ats.numEstabRuc}
-                  </dd>
-                </div>
-                <div className="flex justify-between px-4 py-2.5">
-                  <dt className="text-slate-600">Base compras 0% (neto)</dt>
-                  <dd className="font-mono tabular-nums text-slate-900">
-                    {formatMoney(totalsCompras.base0)}
-                  </dd>
-                </div>
-                <div className="flex justify-between px-4 py-2.5">
-                  <dt className="text-slate-600">Base compras gravadas (neto)</dt>
-                  <dd className="font-mono tabular-nums text-slate-900">
-                    {formatMoney(totalsCompras.baseGrav)}
-                  </dd>
-                </div>
-                <div className="flex justify-between px-4 py-2.5">
-                  <dt className="text-slate-600">IVA compras (neto)</dt>
-                  <dd className="font-mono tabular-nums text-slate-900">
-                    {formatMoney(totalsCompras.iva)}
-                  </dd>
-                </div>
-                <div className="flex justify-between px-4 py-2.5">
-                  <dt className="text-slate-600">Base ventas 0% (neto)</dt>
-                  <dd className="font-mono tabular-nums text-slate-900">
-                    {formatMoney(totalsVentas.base0)}
-                  </dd>
-                </div>
-                <div className="flex justify-between px-4 py-2.5">
-                  <dt className="text-slate-600">Base ventas gravadas (neto)</dt>
-                  <dd className="font-mono tabular-nums text-slate-900">
-                    {formatMoney(totalsVentas.baseGrav)}
-                  </dd>
-                </div>
-                <div className="flex justify-between px-4 py-2.5">
-                  <dt className="font-semibold text-slate-900">totalVentas / ventasEstab</dt>
-                  <dd className="font-mono font-bold tabular-nums text-fiscal-700">
-                    {formatMoney(ats.totalVentas)}
-                  </dd>
-                </div>
-              </dl>
             </div>
           </div>
         )}
@@ -407,10 +642,12 @@ export function AtsView({ issuer, comprobantes, recibidos, onOpenSalesImport }: 
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium uppercase tracking-wider text-slate-500">
                     <th className="px-4 py-2.5">Tipo</th>
+                    <th className="px-4 py-2.5">Sust.</th>
                     <th className="px-4 py-2.5">RUC / ID</th>
                     <th className="px-4 py-2.5">Proveedor</th>
                     <th className="px-4 py-2.5">Comprobante</th>
                     <th className="px-4 py-2.5">Emisión</th>
+                    <th className="px-4 py-2.5">AIR</th>
                     <th className="px-4 py-2.5 text-right">Base 0%</th>
                     <th className="px-4 py-2.5 text-right">Base Grav.</th>
                     <th className="px-4 py-2.5 text-right">IVA</th>
@@ -420,10 +657,11 @@ export function AtsView({ issuer, comprobantes, recibidos, onOpenSalesImport }: 
                   {ats.compras.map((c, i) => (
                     <tr key={`${c.idProv}-${c.secuencial}-${i}`} className="hover:bg-slate-50">
                       <td className="px-4 py-2.5 font-mono text-slate-700">{c.tipoComprobante}</td>
+                      <td className="px-4 py-2.5 font-mono text-slate-600">{c.codSustento}</td>
                       <td className="px-4 py-2.5 font-mono tabular-nums text-slate-700">
                         {c.idProv}
                       </td>
-                      <td className="max-w-[220px] truncate px-4 py-2.5 text-slate-800">
+                      <td className="max-w-[200px] truncate px-4 py-2.5 text-slate-800">
                         {c.razonSocial}
                       </td>
                       <td className="px-4 py-2.5 font-mono tabular-nums text-slate-700">
@@ -431,6 +669,9 @@ export function AtsView({ issuer, comprobantes, recibidos, onOpenSalesImport }: 
                       </td>
                       <td className="px-4 py-2.5 font-mono tabular-nums text-slate-600">
                         {c.fechaEmision}
+                      </td>
+                      <td className="px-4 py-2.5 font-mono text-slate-600">
+                        {c.air.length > 0 ? c.air.map((a) => a.codRetAir).join(', ') : '—'}
                       </td>
                       <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-800">
                         {formatMoney(c.baseImponible)}
@@ -460,6 +701,7 @@ export function AtsView({ issuer, comprobantes, recibidos, onOpenSalesImport }: 
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-medium uppercase tracking-wider text-slate-500">
                     <th className="px-4 py-2.5">Tipo</th>
+                    <th className="px-4 py-2.5 text-center">Emis.</th>
                     <th className="px-4 py-2.5">ID Cliente</th>
                     <th className="px-4 py-2.5">Razón Social</th>
                     <th className="px-4 py-2.5 text-center">Cant.</th>
@@ -472,14 +714,20 @@ export function AtsView({ issuer, comprobantes, recibidos, onOpenSalesImport }: 
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {ats.ventas.map((v, i) => (
-                    <tr key={`${v.idCliente}-${v.tipoComprobante}-${i}`} className="hover:bg-slate-50">
+                    <tr
+                      key={`${v.idCliente}-${v.tipoComprobante}-${v.tipoEmision}-${i}`}
+                      className="hover:bg-slate-50"
+                    >
                       <td className="px-4 py-2.5 font-mono text-slate-700">
                         {v.tipoComprobante === '18' ? '18 (Fact)' : '04 (NC)'}
+                      </td>
+                      <td className="px-4 py-2.5 text-center font-mono text-slate-600">
+                        {v.tipoEmision}
                       </td>
                       <td className="px-4 py-2.5 font-mono tabular-nums text-slate-700">
                         {v.idCliente}
                       </td>
-                      <td className="max-w-[220px] truncate px-4 py-2.5 text-slate-800">
+                      <td className="max-w-[200px] truncate px-4 py-2.5 text-slate-800">
                         {v.razonSocial}
                       </td>
                       <td className="px-4 py-2.5 text-center font-mono tabular-nums text-slate-700">
@@ -590,9 +838,11 @@ export function AtsView({ issuer, comprobantes, recibidos, onOpenSalesImport }: 
         )}
       </div>
 
-      <p className="text-xs text-slate-500">
-        Valida siempre el archivo generado en el DIMM Anexos o validador oficial del SRI antes de
-        su presentación definitiva.
+      <p className="text-xs text-slate-500 print:hidden">
+        Para subir al portal SRI en Línea: valida <span className="font-mono">{xmlFileName}</span> en
+        el DIMM Anexos, comprímelo en formato <span className="font-mono">.zip</span> como{' '}
+        <span className="font-mono">{zipFileName}</span> y cárgalo en Anexos &rarr; Envío y
+        consulta de anexos &rarr; ATS.
       </p>
     </div>
   );

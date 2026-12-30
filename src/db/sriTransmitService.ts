@@ -10,7 +10,7 @@ import {
   type SriSoapMessage,
 } from '../lib/sriSoapClient.ts';
 import { generateComprobanteInnerXml } from '../utils/sriXml.ts';
-import { enqueueSriJob } from './erpRepository.ts';
+import { enqueueSriJob, recordAuditEvent } from './erpRepository.ts';
 import type { Comprobante } from '../types/sri.ts';
 import { parseSafeTimestamp } from '../lib/sriValidators.ts';
 
@@ -30,7 +30,10 @@ export interface TransmitComprobanteError {
 
 async function loadDecryptedP12ForAccount(
   rucAccountId: number
-): Promise<{ ok: true; p12Base64: string; p12Password: string } | TransmitComprobanteError> {
+): Promise<
+  | { ok: true; p12Base64: string; p12Password: string; expiresSoonDays: number | null }
+  | TransmitComprobanteError
+> {
   const rows = await db
     .select({
       p12Ciphertext: p12Vault.p12Ciphertext,
@@ -39,6 +42,7 @@ async function loadDecryptedP12ForAccount(
       passwordCiphertext: p12Vault.passwordCiphertext,
       passwordIv: p12Vault.passwordIv,
       passwordTag: p12Vault.passwordTag,
+      certNotAfter: p12Vault.certNotAfter,
     })
     .from(p12Vault)
     .where(eq(p12Vault.rucAccountId, rucAccountId))
@@ -54,6 +58,18 @@ async function loadDecryptedP12ForAccount(
   }
 
   const row = rows[0];
+  let expiresSoonDays: number | null = null;
+  if (row.certNotAfter) {
+    const daysLeft = Math.ceil((row.certNotAfter.getTime() - Date.now()) / (1000 * 60 * 60 * 24));
+    if (daysLeft <= 0) {
+      return {
+        ok: false,
+        status: 400,
+        error: `Tu firma electrónica (.p12) caducó el ${row.certNotAfter.toISOString().slice(0, 10)}. Renuévala en Configuración → Firma electrónica (.p12).`,
+      };
+    }
+    if (daysLeft <= 30) expiresSoonDays = daysLeft;
+  }
   try {
     const p12Base64 = decryptVaultSecret({
       ciphertext: row.p12Ciphertext,
@@ -65,7 +81,7 @@ async function loadDecryptedP12ForAccount(
       iv: row.passwordIv,
       tag: row.passwordTag,
     });
-    return { ok: true, p12Base64, p12Password };
+    return { ok: true, p12Base64, p12Password, expiresSoonDays };
   } catch {
     return {
       ok: false,
@@ -109,6 +125,7 @@ async function upsertSriJobStatus(params: {
     idempotencyKey: `${params.entidadTipo}:${params.claveAcceso}:${params.ambiente}`,
   });
   if (!job) return;
+  if (job.estado === 'COMPLETED') return;
 
   const jobEstado =
     params.estadoSri === 'AUTORIZADA'
@@ -116,6 +133,9 @@ async function upsertSriJobStatus(params: {
       : params.estadoSri === 'NO_AUTORIZADA' || params.estadoSri === 'DEVUELTA'
       ? 'DEAD_LETTER'
       : 'RETRYING';
+  const errCode = params.mensajes[0]?.identificador
+    ? String(params.mensajes[0].identificador).slice(0, 64)
+    : null;
   const errSummary =
     params.mensajes
       .map((m) => [m.identificador, m.mensaje, m.informacionAdicional].filter(Boolean).join(': '))
@@ -129,7 +149,11 @@ async function upsertSriJobStatus(params: {
       intentos: Math.min((job.intentos || 0) + 1, job.maxIntentos || 8),
       lockedAt: null,
       lockedBy: null,
+      ultimoCodigoError: params.estadoSri === 'AUTORIZADA' ? null : errCode,
       ultimoMensajeError: params.estadoSri === 'AUTORIZADA' ? null : errSummary,
+      deadLetterAt: jobEstado === 'DEAD_LETTER' ? new Date() : null,
+      deadLetterReason: jobEstado === 'DEAD_LETTER' ? errSummary || params.estadoSri : null,
+      resolvedAt: jobEstado === 'COMPLETED' ? new Date() : job.resolvedAt,
       nextRetryAt:
         jobEstado === 'RETRYING' ? new Date(Date.now() + 2 * 60 * 1000) : new Date(),
       updatedAt: new Date(),
@@ -217,7 +241,20 @@ export async function transmitComprobanteToSri(params: {
       payload: updatedDoc,
       updatedAt: new Date(),
     })
-    .where(eq(comprobantes.id, row.id));
+    .where(and(eq(comprobantes.id, row.id), eq(comprobantes.rucAccountId, params.rucAccountId)));
+
+  await recordAuditEvent({
+    rucAccountId: params.rucAccountId,
+    tabla: 'comprobantes',
+    registroId: row.externalId,
+    accion: 'SIGN',
+    despues: {
+      estadoSri: outcome.estadoSri,
+      claveAcceso: doc.claveAcceso,
+      ambiente,
+      certExpiringSoonDays: p12.expiresSoonDays,
+    },
+  });
 
   await upsertSriJobStatus({
     rucAccountId: params.rucAccountId,
@@ -305,7 +342,7 @@ export async function refreshComprobanteAuthorizationFromSri(params: {
       payload: updatedDoc,
       updatedAt: new Date(),
     })
-    .where(eq(comprobantes.id, row.id));
+    .where(and(eq(comprobantes.id, row.id), eq(comprobantes.rucAccountId, params.rucAccountId)));
 
   await upsertSriJobStatus({
     rucAccountId: params.rucAccountId,

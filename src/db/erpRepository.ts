@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull, lte, ne, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, isNull, lte, ne, sql } from 'drizzle-orm';
 import { db, pool } from './index.ts';
 import { getSchemaCapabilities } from './schemaCompat.ts';
 import {
@@ -76,7 +76,7 @@ export async function listAuditLogs(rucAccountId: number, limit = 80) {
     })
     .from(auditLog)
     .leftJoin(users, eq(auditLog.actorUserId, users.id))
-    .where(eq(auditLog.rucAccountId, rucAccountId))
+    .where(and(eq(auditLog.rucAccountId, rucAccountId), isNotNull(auditLog.rucAccountId)))
     .orderBy(desc(auditLog.createdAt), desc(auditLog.id))
     .limit(safeLimit);
 
@@ -84,6 +84,74 @@ export async function listAuditLogs(rucAccountId: number, limit = 80) {
     ...r,
     createdAt: r.createdAt.toISOString(),
   }));
+}
+
+export async function listGlobalAuditLogs(options?: {
+  filter?: 'ALL' | 'OPERATIVOS' | 'HUERFANOS';
+  limit?: number;
+}) {
+  const filter =
+    options?.filter === 'OPERATIVOS' || options?.filter === 'HUERFANOS'
+      ? options.filter
+      : 'ALL';
+  const safeLimit = Math.min(Math.max(Number(options?.limit) || 100, 1), 300);
+
+  const whereCond =
+    filter === 'OPERATIVOS'
+      ? isNotNull(auditLog.rucAccountId)
+      : filter === 'HUERFANOS'
+        ? isNull(auditLog.rucAccountId)
+        : undefined;
+
+  const baseQuery = db
+    .select({
+      id: auditLog.id,
+      rucAccountId: auditLog.rucAccountId,
+      ruc: rucAccounts.ruc,
+      razonSocial: rucAccounts.razonSocial,
+      tabla: auditLog.tabla,
+      registroId: auditLog.registroId,
+      accion: auditLog.accion,
+      antesJson: auditLog.antesJson,
+      despuesJson: auditLog.despuesJson,
+      ipAddress: auditLog.ipAddress,
+      createdAt: auditLog.createdAt,
+      actorEmail: users.email,
+      actorName: users.displayName,
+    })
+    .from(auditLog)
+    .leftJoin(rucAccounts, eq(auditLog.rucAccountId, rucAccounts.id))
+    .leftJoin(users, eq(auditLog.actorUserId, users.id));
+
+  const rows = whereCond
+    ? await baseQuery
+        .where(whereCond)
+        .orderBy(desc(auditLog.createdAt), desc(auditLog.id))
+        .limit(safeLimit)
+    : await baseQuery.orderBy(desc(auditLog.createdAt), desc(auditLog.id)).limit(safeLimit);
+
+  const countsRes = await pool.query<{
+    total: number;
+    operativos: number;
+    huerfanos: number;
+  }>(`
+    SELECT
+      COUNT(*)::int AS total,
+      COUNT(*) FILTER (WHERE ruc_account_id IS NOT NULL)::int AS operativos,
+      COUNT(*) FILTER (WHERE ruc_account_id IS NULL)::int AS huerfanos
+    FROM audit_log
+  `);
+  const counts = countsRes.rows[0] || { total: 0, operativos: 0, huerfanos: 0 };
+
+  return {
+    filter,
+    counts,
+    items: rows.map((r) => ({
+      ...r,
+      esHuerfanoSistema: r.rucAccountId === null,
+      createdAt: r.createdAt.toISOString(),
+    })),
+  };
 }
 
 /** Exposes only non-sensitive .p12 certificate metadata (never ciphertext, IV, or tags). */
@@ -306,7 +374,11 @@ export async function listSriJobs(rucAccountId: number, limit = 60) {
   }));
 }
 
-export async function retrySriJobById(rucAccountId: number, jobId: number) {
+export async function retrySriJobById(
+  rucAccountId: number,
+  jobId: number,
+  actorUserId?: number | null
+) {
   const [target] = await db
     .select()
     .from(sriJobs)
@@ -339,19 +411,151 @@ export async function retrySriJobById(rucAccountId: number, jobId: number) {
     if (activeOther) return activeOther;
   }
 
+  const nextIntentos =
+    target.estado === 'DEAD_LETTER' || target.intentos >= target.maxIntentos
+      ? 0
+      : target.intentos;
+
   const [updated] = await db
     .update(sriJobs)
     .set({
       estado: 'PENDING',
+      intentos: nextIntentos,
       nextRetryAt: new Date(),
       lockedAt: null,
       lockedBy: null,
       ultimoMensajeError: null,
+      deadLetterAt: null,
+      deadLetterReason: null,
+      resolvedAt: target.estado === 'DEAD_LETTER' ? new Date() : target.resolvedAt,
+      resolvedByUserId:
+        target.estado === 'DEAD_LETTER' ? actorUserId ?? target.resolvedByUserId : target.resolvedByUserId,
       updatedAt: new Date(),
     })
     .where(and(eq(sriJobs.id, target.id), eq(sriJobs.rucAccountId, rucAccountId)))
     .returning();
   return updated ?? null;
+}
+
+export async function listDeadLetterSriJobs(rucAccountId?: number, limit = 100) {
+  const safeLimit = Math.min(Math.max(limit, 1), 200);
+  const condition = rucAccountId
+    ? and(eq(sriJobs.rucAccountId, rucAccountId), eq(sriJobs.estado, 'DEAD_LETTER'))
+    : eq(sriJobs.estado, 'DEAD_LETTER');
+
+  const rows = await db
+    .select()
+    .from(sriJobs)
+    .where(condition)
+    .orderBy(desc(sriJobs.deadLetterAt), desc(sriJobs.updatedAt))
+    .limit(safeLimit);
+
+  return rows.map((r) => ({
+    ...r,
+    deadLetterAt: r.deadLetterAt ? r.deadLetterAt.toISOString() : null,
+    resolvedAt: r.resolvedAt ? r.resolvedAt.toISOString() : null,
+    nextRetryAt: r.nextRetryAt.toISOString(),
+    lockedAt: r.lockedAt ? r.lockedAt.toISOString() : null,
+    createdAt: r.createdAt.toISOString(),
+    updatedAt: r.updatedAt.toISOString(),
+  }));
+}
+
+export async function cancelSriJobsForEntity(
+  rucAccountId: number,
+  entidadTipo: SriJobEntidad,
+  entidadId: number,
+  reason = 'ENTIDAD_ANULADA',
+  actorUserId?: number | null
+): Promise<number> {
+  const cancelled = await db
+    .update(sriJobs)
+    .set({
+      estado: 'DEAD_LETTER',
+      lockedAt: null,
+      lockedBy: null,
+      deadLetterAt: new Date(),
+      deadLetterReason: reason,
+      ultimoMensajeError: reason,
+      resolvedAt: new Date(),
+      resolvedByUserId: actorUserId ?? null,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(sriJobs.rucAccountId, rucAccountId),
+        eq(sriJobs.entidadTipo, entidadTipo),
+        eq(sriJobs.entidadId, entidadId),
+        inArray(sriJobs.estado, ['PENDING', 'RETRYING'])
+      )
+    )
+    .returning({ id: sriJobs.id });
+  return cancelled.length;
+}
+
+/**
+ * Atomic single-OWNER reassignment respecting uq_ruc_membership_single_owner
+ * and checking ruc_accounts(user_id, ruc) uniqueness.
+ */
+export async function transferRucOwnership(params: {
+  rucAccountId: number;
+  newOwnerUserId: number;
+  actorUserId: number;
+}) {
+  return db.transaction(async (tx) => {
+    const [account] = await tx
+      .select()
+      .from(rucAccounts)
+      .where(eq(rucAccounts.id, params.rucAccountId))
+      .limit(1);
+    if (!account) throw new Error('ACCOUNT_NOT_FOUND');
+
+    const [clash] = await tx
+      .select({ id: rucAccounts.id })
+      .from(rucAccounts)
+      .where(
+        and(
+          eq(rucAccounts.userId, params.newOwnerUserId),
+          eq(rucAccounts.ruc, account.ruc),
+          ne(rucAccounts.id, account.id)
+        )
+      )
+      .limit(1);
+    if (clash) throw new Error('OWNERSHIP_RUC_COLLISION');
+
+    // Demote previous active OWNER(s) to ADMIN first to satisfy uq_ruc_membership_single_owner
+    await tx
+      .update(rucMemberships)
+      .set({ role: 'ADMIN', updatedAt: new Date() })
+      .where(
+        and(
+          eq(rucMemberships.rucAccountId, account.id),
+          eq(rucMemberships.role, 'OWNER'),
+          eq(rucMemberships.estado, 'ACTIVO')
+        )
+      );
+
+    await tx
+      .insert(rucMemberships)
+      .values({
+        userId: params.newOwnerUserId,
+        rucAccountId: account.id,
+        role: 'OWNER',
+        estado: 'ACTIVO',
+        invitedByUserId: params.actorUserId,
+      })
+      .onConflictDoUpdate({
+        target: [rucMemberships.userId, rucMemberships.rucAccountId],
+        set: { role: 'OWNER', estado: 'ACTIVO', updatedAt: new Date() },
+      });
+
+    await tx
+      .update(rucAccounts)
+      .set({ userId: params.newOwnerUserId, updatedAt: new Date() })
+      .where(eq(rucAccounts.id, account.id));
+
+    return { ok: true, previousOwnerId: account.userId, newOwnerId: params.newOwnerUserId };
+  });
 }
 
 /** Multi-user worker-safe poll helper using FOR UPDATE SKIP LOCKED (ready for external SRI WS worker). */
@@ -377,7 +581,14 @@ export async function claimPendingSriJobs(workerId: string, batchSize = 10) {
     WHERE j.id = cte.id
     RETURNING j.*;
   `);
-  return result.rows;
+  return (result.rows as Array<Record<string, unknown>>).map((r) => ({
+    ...r,
+    id: Number(r.id),
+    ruc_account_id: Number(r.ruc_account_id),
+    entidad_id: Number(r.entidad_id),
+    intentos: Number(r.intentos),
+    max_intentos: Number(r.max_intentos),
+  }));
 }
 
 // --- Multi-user / Accountant Memberships (RBAC) ---
@@ -773,27 +984,53 @@ export async function createRetencionEmitida(
       })
       .returning();
 
-    const rows = await tx
-      .insert(comprobanteRetenciones)
-      .values(
-        input.detalles.map((d) => ({
-          rucAccountId,
-          direccion: 'EMITIDA' as const,
-          comprobanteId: comp.id,
-          recibidoId: null,
-          claveAcceso,
-          codigoImpuesto: d.codigoImpuesto,
-          codigoRetencion: d.codigoRetencion.slice(0, 10),
-          baseImponible: toNumericString(d.baseImponible, 2),
-          porcentajeRetener: toNumericString(d.porcentajeRetener, 2),
-          valorRetenido: toNumericString((d.baseImponible * d.porcentajeRetener) / 100, 2),
-          codDocSustento: onlyDigits(input.codDocSustento).padStart(2, '0').slice(-2) || '01',
-          numDocSustento: input.numDocSustento.slice(0, 17),
-          fechaEmisionSustento: sustIso,
-          periodoFiscal,
-        }))
-      )
-      .returning();
+    const sustCodDoc = onlyDigits(input.codDocSustento).padStart(2, '0').slice(-2) || '01';
+    const sustNumDoc = input.numDocSustento.slice(0, 17);
+    const seenRetKeys = new Set<string>();
+    const retInsertValues: (typeof comprobanteRetenciones.$inferInsert)[] = [];
+    for (const d of input.detalles) {
+      const codRet = d.codigoRetencion.slice(0, 10);
+      const baseStr = toNumericString(d.baseImponible, 2);
+      const pctStr = toNumericString(d.porcentajeRetener, 2);
+      const valStr = toNumericString((d.baseImponible * d.porcentajeRetener) / 100, 2);
+      const dedupeKey = [
+        rucAccountId,
+        'EMITIDA',
+        claveAcceso,
+        d.codigoImpuesto,
+        codRet,
+        sustNumDoc,
+        baseStr,
+        valStr,
+      ].join('|');
+      if (seenRetKeys.has(dedupeKey)) continue;
+      seenRetKeys.add(dedupeKey);
+      retInsertValues.push({
+        rucAccountId,
+        direccion: 'EMITIDA' as const,
+        comprobanteId: comp.id,
+        recibidoId: null,
+        claveAcceso,
+        codigoImpuesto: d.codigoImpuesto,
+        codigoRetencion: codRet,
+        baseImponible: baseStr,
+        porcentajeRetener: pctStr,
+        valorRetenido: valStr,
+        codDocSustento: sustCodDoc,
+        numDocSustento: sustNumDoc,
+        fechaEmisionSustento: sustIso,
+        periodoFiscal,
+      });
+    }
+
+    const rows =
+      retInsertValues.length > 0
+        ? await tx
+            .insert(comprobanteRetenciones)
+            .values(retInsertValues)
+            .onConflictDoNothing()
+            .returning()
+        : [];
 
     await enqueueSriJob(
       {

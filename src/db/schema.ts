@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import {
+  AnyPgColumn,
   bigint,
   bigserial,
   boolean,
@@ -51,7 +52,50 @@ export type InvTipoMov =
   | 'REVERSION'
   | 'TRASLADO_IN'
   | 'TRASLADO_OUT';
-export type AuditAccion = 'INSERT' | 'UPDATE' | 'DELETE' | 'LOGIN' | 'REVOKE' | 'SIGN' | 'ANULAR';
+export type AuditAccion =
+  | 'INSERT'
+  | 'UPDATE'
+  | 'DELETE'
+  | 'LOGIN'
+  | 'REVOKE'
+  | 'SIGN'
+  | 'ANULAR'
+  | 'CIERRE'
+  | 'REABRIR'
+  | 'CONCILIAR'
+  | 'ROTATE';
+
+export type CuentaGrupo = 'ACTIVO' | 'PASIVO' | 'PATRIMONIO' | 'INGRESO' | 'COSTO' | 'GASTO';
+export type CuentaNaturaleza = 'DEUDORA' | 'ACREEDORA';
+export type PeriodoContableEstado = 'ABIERTO' | 'CERRADO' | 'CONCILIADO';
+export type AsientoEstado = 'BORRADOR' | 'CONTABILIZADO' | 'ANULADO' | 'REVERSO';
+export type ImportBatchTipo =
+  | 'XML_COMPRAS'
+  | 'XML_VENTAS'
+  | 'ZIP_SRI'
+  | 'EXCEL_ATS'
+  | 'EXTRACTO_BANCARIO';
+export type ImportBatchEstado = 'PENDIENTE' | 'PREVIEW' | 'CONTABILIZADO' | 'ERROR';
+export type ReglaAmbito = 'COMPRA' | 'VENTA' | 'RETENCION' | 'NC' | 'ND' | 'BANCO';
+export type CarteraTipo = 'CXC' | 'CXP';
+export type PagoAplicadoTipo =
+  | 'EFECTIVO'
+  | 'TRANSFERENCIA'
+  | 'CHEQUE'
+  | 'TARJETA'
+  | 'RETENCION_CRUCE'
+  | 'NC_CRUCE'
+  | 'COMPENSACION';
+export type RubroNominaTipo =
+  | 'INGRESO'
+  | 'DESCUENTO'
+  | 'APORTE_PERSONAL'
+  | 'APORTE_PATRONAL'
+  | 'PROVISION';
+export type RolPagoEstado = 'BORRADOR' | 'APROBADO' | 'CONTABILIZADO' | 'ANULADO';
+export type MovimientoBancarioTipo = 'DEBITO' | 'CREDITO';
+export type MovimientoConciliacionEstado = 'PENDIENTE' | 'CONCILIADO' | 'AJUSTADO';
+export type ConciliacionEstado = 'BORRADOR' | 'CERRADA' | 'CONCILIADA';
 
 // ----------------------------------------------------------------------------
 // 1. IDENTIDAD, TENANTS, MEMBRESÍAS Y SESIONES
@@ -87,10 +131,7 @@ export const rucAccounts = pgTable(
     nombreComercial: text('nombre_comercial').notNull(),
     email: text('email').default('').notNull(),
     isDemo: boolean('is_demo').default(false).notNull(),
-    // Fuente única de verdad para firma .p12 y metadatos: p12_vault / v_p12_metadata
-    // Credenciales de login: exclusivamente en users (password_hash / password_salt)
     issuerConfig: jsonb('issuer_config').$type<IssuerConfig>().notNull(),
-    // Kept synchronized during expand/dual-write phase for backward compatibility
     ivaAdjustments: jsonb('iva_adjustments')
       .$type<Record<string, IvaAdjustmentRecord>>()
       .default({})
@@ -100,6 +141,7 @@ export const rucAccounts = pgTable(
   },
   (table) => [
     uniqueIndex('ruc_accounts_user_ruc_idx').on(table.userId, table.ruc),
+    index('idx_ruc_accounts_ruc').on(table.ruc),
     check('chk_ruc_accounts_ruc', sql`${table.ruc} ~ '^[0-9]{13}$'`),
   ]
 );
@@ -128,6 +170,9 @@ export const rucMemberships = pgTable(
   (table) => [
     uniqueIndex('ruc_memberships_user_account_idx').on(table.userId, table.rucAccountId),
     index('ruc_memberships_account_idx').on(table.rucAccountId, table.role),
+    uniqueIndex('uq_ruc_membership_single_owner')
+      .on(table.rucAccountId)
+      .where(sql`${table.role} = 'OWNER' AND ${table.estado} = 'ACTIVO'`),
     check('chk_membership_role', sql`${table.role} IN ('OWNER', 'ADMIN', 'ACCOUNTANT', 'OPERATOR')`),
     check('chk_membership_estado', sql`${table.estado} IN ('ACTIVO', 'SUSPENDIDO')`),
   ]
@@ -162,7 +207,7 @@ export const sessions = pgTable(
 );
 
 // ----------------------------------------------------------------------------
-// 2. BÓVEDA .P12 (FUENTE ÚNICA DE VERDAD: SECRETOS + METADATOS NO SENSIBLES)
+// 2. BÓVEDA .P12
 // ----------------------------------------------------------------------------
 
 export const p12Vault = pgTable(
@@ -212,13 +257,23 @@ export const clients = pgTable(
       .notNull(),
     externalId: text('external_id').notNull(),
     identificacion: text('identificacion').notNull(),
+    tipoIdentificacion: varchar('tipo_identificacion', { length: 2 }),
+    razonSocial: text('razon_social'),
+    email: text('email'),
+    esCliente: boolean('es_cliente').default(true).notNull(),
+    esProveedor: boolean('es_proveedor').default(false).notNull(),
+    diasCredito: integer('dias_credito').default(0).notNull(),
+    cuentaCxcCodigo: varchar('cuenta_cxc_codigo', { length: 32 }),
+    cuentaCxpCodigo: varchar('cuenta_cxp_codigo', { length: 32 }),
     payload: jsonb('payload').$type<Client>().notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
     unique('uq_clients_id_tenant').on(table.id, table.rucAccountId),
     uniqueIndex('clients_account_ext_idx').on(table.rucAccountId, table.externalId),
     index('clients_account_ident_idx').on(table.rucAccountId, table.identificacion),
+    check('chk_clients_dias_credito', sql`${table.diasCredito} >= 0 AND ${table.diasCredito} <= 730`),
   ]
 );
 
@@ -231,13 +286,28 @@ export const products = pgTable(
       .notNull(),
     externalId: text('external_id').notNull(),
     codigoPrincipal: text('codigo_principal').notNull(),
+    descripcion: text('descripcion'),
+    tipoItem: varchar('tipo_item', { length: 12 }).default('BIEN').notNull(),
+    ivaCodigo: varchar('iva_codigo', { length: 2 }).default('4').notNull(),
+    ivaTarifa: numeric('iva_tarifa', { precision: 5, scale: 2 }).default('15.00').notNull(),
+    precioUnitario: numeric('precio_unitario', { precision: 14, scale: 4 }).default('0.0000').notNull(),
+    costoPromedio: numeric('costo_promedio', { precision: 14, scale: 6 }).default('0.000000').notNull(),
+    manejaInventario: boolean('maneja_inventario').default(true).notNull(),
+    cuentaIngresoCodigo: varchar('cuenta_ingreso_codigo', { length: 32 }),
+    cuentaCostoCodigo: varchar('cuenta_costo_codigo', { length: 32 }),
+    cuentaInventarioCodigo: varchar('cuenta_inventario_codigo', { length: 32 }),
+    cuentaGastoCodigo: varchar('cuenta_gasto_codigo', { length: 32 }),
     payload: jsonb('payload').$type<Product>().notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
     unique('uq_products_id_tenant').on(table.id, table.rucAccountId),
     uniqueIndex('products_account_ext_idx').on(table.rucAccountId, table.externalId),
     index('products_account_cod_idx').on(table.rucAccountId, table.codigoPrincipal),
+    check('chk_products_tipo_item', sql`${table.tipoItem} IN ('BIEN', 'SERVICIO')`),
+    check('chk_products_iva_codigo', sql`${table.ivaCodigo} IN ('0', '2', '4', '5', '6', '7')`),
+    check('chk_products_montos_no_neg', sql`${table.ivaTarifa} >= 0 AND ${table.precioUnitario} >= 0 AND ${table.costoPromedio} >= 0`),
   ]
 );
 
@@ -283,7 +353,6 @@ export const comprobantes = pgTable(
     numeroCompleto: text('numero_completo').notNull(),
     fechaEmision: varchar('fecha_emision', { length: 20 }).notNull(),
     estado: varchar('estado', { length: 24 }).notNull(),
-    // Extracted fiscal columns (SRI / ATS / F104)
     ambiente: char('ambiente', { length: 1 }).default('1').notNull(),
     estab: char('estab', { length: 3 }),
     ptoEmi: char('pto_emi', { length: 3 }),
@@ -384,7 +453,6 @@ export const recibidos = pgTable(
     tipo: varchar('tipo', { length: 8 }).notNull(),
     numeroComprobante: text('numero_comprobante').notNull(),
     fechaEmision: varchar('fecha_emision', { length: 20 }).notNull(),
-    // Extracted fiscal columns
     ambiente: char('ambiente', { length: 1 }).default('2').notNull(),
     rucEmisor: varchar('ruc_emisor', { length: 13 }),
     claveAcceso: varchar('clave_acceso', { length: 49 }),
@@ -460,7 +528,7 @@ export const recibidos = pgTable(
 );
 
 // ----------------------------------------------------------------------------
-// 5. RETENCIONES, GUÍAS DE REMISIÓN Y DOCUMENTOS COMERCIALES (FKs COMPUESTAS)
+// 5. RETENCIONES, GUÍAS DE REMISIÓN Y DOCUMENTOS COMERCIALES
 // ----------------------------------------------------------------------------
 
 export const comprobanteRetenciones = pgTable(
@@ -474,7 +542,7 @@ export const comprobanteRetenciones = pgTable(
     comprobanteId: integer('comprobante_id'),
     recibidoId: integer('recibido_id'),
     claveAcceso: varchar('clave_acceso', { length: 49 }),
-    codigoImpuesto: varchar('codigo_impuesto', { length: 2 }).notNull(), // '1' Renta, '2' IVA, '6' ISD
+    codigoImpuesto: varchar('codigo_impuesto', { length: 2 }).notNull(),
     codigoRetencion: varchar('codigo_retencion', { length: 10 }).notNull(),
     baseImponible: numeric('base_imponible', { precision: 14, scale: 2 }).notNull(),
     porcentajeRetener: numeric('porcentaje_retener', { precision: 6, scale: 2 }).notNull(),
@@ -482,7 +550,7 @@ export const comprobanteRetenciones = pgTable(
     codDocSustento: char('cod_doc_sustento', { length: 2 }).default('01').notNull(),
     numDocSustento: varchar('num_doc_sustento', { length: 17 }),
     fechaEmisionSustento: date('fecha_emision_sustento'),
-    periodoFiscal: char('periodo_fiscal', { length: 7 }), // MM/YYYY
+    periodoFiscal: char('periodo_fiscal', { length: 7 }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
@@ -501,6 +569,17 @@ export const comprobanteRetenciones = pgTable(
       table.direccion,
       table.periodoFiscal,
       table.codigoImpuesto
+    ),
+    uniqueIndex('uq_ret_idempotency').on(
+      table.rucAccountId,
+      table.direccion,
+      sql`COALESCE(${table.comprobanteId}, 0)`,
+      sql`COALESCE(${table.recibidoId}, 0)`,
+      table.codigoImpuesto,
+      table.codigoRetencion,
+      sql`COALESCE(${table.numDocSustento}, '')`,
+      table.baseImponible,
+      table.porcentajeRetener
     ),
     check('chk_ret_direccion', sql`${table.direccion} IN ('EMITIDA', 'RECIBIDA')`),
     check('chk_ret_impuesto', sql`${table.codigoImpuesto} IN ('1', '2', '6')`),
@@ -748,6 +827,12 @@ export const sriJobs = pgTable(
     lockedBy: text('locked_by'),
     ultimoCodigoError: text('ultimo_codigo_error'),
     ultimoMensajeError: text('ultimo_mensaje_error'),
+    deadLetterAt: timestamp('dead_letter_at', { withTimezone: true }),
+    deadLetterReason: text('dead_letter_reason'),
+    resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+    resolvedByUserId: integer('resolved_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
     idempotencyKey: text('idempotency_key').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
@@ -760,6 +845,9 @@ export const sriJobs = pgTable(
     index('idx_sri_jobs_poll')
       .on(table.estado, table.nextRetryAt)
       .where(sql`${table.estado} IN ('PENDING', 'RETRYING')`),
+    index('idx_sri_jobs_dead_letter')
+      .on(table.rucAccountId, table.deadLetterAt)
+      .where(sql`${table.estado} = 'DEAD_LETTER'`),
     check('chk_job_entidad', sql`${table.entidadTipo} IN ('COMPROBANTE', 'GUIA_REMISION', 'RETENCION')`),
     check('chk_job_ambiente', sql`${table.ambiente} IN ('1', '2')`),
     check('chk_job_accion', sql`${table.accion} IN ('RECEPCION', 'AUTORIZACION', 'ANULACION')`),
@@ -793,7 +881,6 @@ export const inventarioMovimientos = pgTable(
     externalId: text('external_id').notNull(),
     codigoPrincipal: text('codigo_principal').notNull(),
     fecha: varchar('fecha', { length: 20 }).notNull(),
-    // Typed Kardex columns (multi-bodega ready)
     productId: integer('product_id'),
     bodegaId: integer('bodega_id'),
     bodegaDestinoId: integer('bodega_destino_id'),
@@ -891,7 +978,7 @@ export const auditLog = pgTable(
     index('idx_audit_tenant_time').on(table.rucAccountId, table.createdAt),
     check(
       'chk_audit_accion',
-      sql`${table.accion} IN ('INSERT', 'UPDATE', 'DELETE', 'LOGIN', 'REVOKE', 'SIGN', 'ANULAR')`
+      sql`${table.accion} IN ('INSERT', 'UPDATE', 'DELETE', 'LOGIN', 'REVOKE', 'SIGN', 'ANULAR', 'CIERRE', 'REABRIR', 'CONCILIAR', 'ROTATE')`
     ),
   ]
 );
@@ -928,6 +1015,836 @@ export const platformSupportTickets = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   },
-  (table) => [index('idx_platform_support_estado').on(table.estado, table.createdAt)]
+  (table) => [
+    index('idx_platform_support_estado').on(table.estado, table.createdAt),
+    index('idx_platform_support_tenant_mes').on(table.rucAccountId, table.createdAt),
+  ]
+);
+
+// ============================================================================
+// FASE 2 — MÓDULOS ERP MULTI-TENANT (CONTABILIDAD, XML, CARTERA, NÓMINA, BANCOS, SAAS)
+// ============================================================================
+
+// ----------------------------------------------------------------------------
+// 10. PLAN DE CUENTAS, PERÍODOS CONTABLES Y ASIENTOS (PARTIDA DOBLE)
+// ----------------------------------------------------------------------------
+
+export const planCuentas = pgTable(
+  'plan_cuentas',
+  {
+    id: serial('id').primaryKey(),
+    rucAccountId: integer('ruc_account_id')
+      .references(() => rucAccounts.id, { onDelete: 'cascade' })
+      .notNull(),
+    parentId: integer('parent_id'),
+    codigo: varchar('codigo', { length: 32 }).notNull(),
+    nombre: text('nombre').notNull(),
+    nivel: integer('nivel').default(4).notNull(),
+    grupo: varchar('grupo', { length: 16 }).$type<CuentaGrupo>().notNull(),
+    naturaleza: varchar('naturaleza', { length: 12 }).$type<CuentaNaturaleza>().notNull(),
+    subgrupo: varchar('subgrupo', { length: 32 }).notNull(),
+    flujoEfectivo: varchar('flujo_efectivo', { length: 20 }).default('OPERACION').notNull(),
+    esMovimiento: boolean('es_movimiento').default(true).notNull(),
+    saldoInicialDebe: numeric('saldo_inicial_debe', { precision: 14, scale: 2 })
+      .default('0.00')
+      .notNull(),
+    saldoInicialHaber: numeric('saldo_inicial_haber', { precision: 14, scale: 2 })
+      .default('0.00')
+      .notNull(),
+    activa: boolean('activa').default(true).notNull(),
+    esSistema: boolean('es_sistema').default(false).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique('uq_plan_cuentas_id_tenant').on(table.id, table.rucAccountId),
+    uniqueIndex('uq_plan_cuentas_codigo_tenant').on(table.rucAccountId, table.codigo),
+    foreignKey({
+      name: 'fk_plan_cuentas_parent_tenant',
+      columns: [table.parentId, table.rucAccountId],
+      foreignColumns: [table.id, table.rucAccountId],
+    }).onDelete('restrict'),
+    index('idx_plan_cuentas_grupo').on(table.rucAccountId, table.grupo, table.activa),
+    check('chk_plan_grupo', sql`${table.grupo} IN ('ACTIVO', 'PASIVO', 'PATRIMONIO', 'INGRESO', 'COSTO', 'GASTO')`),
+    check('chk_plan_naturaleza', sql`${table.naturaleza} IN ('DEUDORA', 'ACREEDORA')`),
+    check('chk_plan_nivel', sql`${table.nivel} >= 1 AND ${table.nivel} <= 8`),
+    check('chk_plan_saldos_no_neg', sql`${table.saldoInicialDebe} >= 0 AND ${table.saldoInicialHaber} >= 0`),
+  ]
+);
+
+export const periodosContables = pgTable(
+  'periodos_contables',
+  {
+    id: serial('id').primaryKey(),
+    rucAccountId: integer('ruc_account_id')
+      .references(() => rucAccounts.id, { onDelete: 'cascade' })
+      .notNull(),
+    periodoClave: varchar('periodo_clave', { length: 16 }).notNull(),
+    tipo: varchar('tipo', { length: 12 }).default('MENSUAL').notNull(),
+    fechaInicio: date('fecha_inicio').notNull(),
+    fechaFin: date('fecha_fin').notNull(),
+    estado: varchar('estado', { length: 16 })
+      .$type<PeriodoContableEstado>()
+      .default('ABIERTO')
+      .notNull(),
+    cerradoAt: timestamp('cerrado_at', { withTimezone: true }),
+    cerradoByUserId: integer('cerrado_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    motivoCierre: text('motivo_cierre'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique('uq_periodos_id_tenant').on(table.id, table.rucAccountId),
+    uniqueIndex('uq_periodos_clave_tenant').on(table.rucAccountId, table.periodoClave),
+    check('chk_periodo_tipo', sql`${table.tipo} IN ('MENSUAL', 'SEMESTRAL')`),
+    check('chk_periodo_estado', sql`${table.estado} IN ('ABIERTO', 'CERRADO', 'CONCILIADO')`),
+    check('chk_periodo_fechas', sql`${table.fechaFin} >= ${table.fechaInicio}`),
+  ]
+);
+
+export const asientosContables = pgTable(
+  'asientos_contables',
+  {
+    id: serial('id').primaryKey(),
+    rucAccountId: integer('ruc_account_id')
+      .references(() => rucAccounts.id, { onDelete: 'cascade' })
+      .notNull(),
+    periodoId: integer('periodo_id'),
+    numero: varchar('numero', { length: 32 }).notNull(),
+    fecha: date('fecha').notNull(),
+    tipoAsiento: varchar('tipo_asiento', { length: 24 }).default('DIARIO').notNull(),
+    glosa: text('glosa').notNull(),
+    origenModulo: varchar('origen_modulo', { length: 24 }).default('MANUAL').notNull(),
+    origenId: text('origen_id'),
+    idempotencyKey: text('idempotency_key'),
+    estado: varchar('estado', { length: 16 })
+      .$type<AsientoEstado>()
+      .default('BORRADOR')
+      .notNull(),
+    reversoDeId: integer('reverso_de_id').references((): AnyPgColumn => asientosContables.id, {
+      onDelete: 'set null',
+    }),
+    totalDebe: numeric('total_debe', { precision: 14, scale: 2 }).default('0.00').notNull(),
+    totalHaber: numeric('total_haber', { precision: 14, scale: 2 }).default('0.00').notNull(),
+    autorizadoAjuste: boolean('autorizado_ajuste').default(false).notNull(),
+    motivoAjuste: text('motivo_ajuste'),
+    createdByUserId: integer('created_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique('uq_asientos_id_tenant').on(table.id, table.rucAccountId),
+    uniqueIndex('uq_asientos_numero_tenant').on(table.rucAccountId, table.numero),
+    uniqueIndex('uq_asientos_idem_tenant')
+      .on(table.rucAccountId, table.idempotencyKey)
+      .where(sql`${table.idempotencyKey} IS NOT NULL`),
+    foreignKey({
+      name: 'fk_asientos_periodo_tenant',
+      columns: [table.periodoId, table.rucAccountId],
+      foreignColumns: [periodosContables.id, periodosContables.rucAccountId],
+    }).onDelete('restrict'),
+    index('idx_asientos_fecha_estado').on(table.rucAccountId, table.fecha, table.estado),
+    check('chk_asiento_estado', sql`${table.estado} IN ('BORRADOR', 'CONTABILIZADO', 'ANULADO', 'REVERSO')`),
+    check('chk_asiento_montos_no_neg', sql`${table.totalDebe} >= 0 AND ${table.totalHaber} >= 0`),
+    check(
+      'chk_asiento_balanceado',
+      sql`${table.estado} IN ('BORRADOR', 'ANULADO') OR (${table.totalDebe} > 0 AND ${table.totalDebe} = ${table.totalHaber})`
+    ),
+  ]
+);
+
+export const asientosDetalle = pgTable(
+  'asientos_detalle',
+  {
+    id: serial('id').primaryKey(),
+    rucAccountId: integer('ruc_account_id')
+      .references(() => rucAccounts.id, { onDelete: 'cascade' })
+      .notNull(),
+    asientoId: integer('asiento_id').notNull(),
+    cuentaId: integer('cuenta_id').notNull(),
+    linea: integer('linea').default(1).notNull(),
+    descripcion: text('descripcion').default('').notNull(),
+    debe: numeric('debe', { precision: 14, scale: 2 }).default('0.00').notNull(),
+    haber: numeric('haber', { precision: 14, scale: 2 }).default('0.00').notNull(),
+    centroCosto: varchar('centro_costo', { length: 32 }),
+    terceroIdentificacion: varchar('tercero_identificacion', { length: 20 }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique('uq_asientos_det_id_tenant').on(table.id, table.rucAccountId),
+    foreignKey({
+      name: 'fk_asiento_det_asiento_tenant',
+      columns: [table.asientoId, table.rucAccountId],
+      foreignColumns: [asientosContables.id, asientosContables.rucAccountId],
+    }).onDelete('cascade'),
+    foreignKey({
+      name: 'fk_asiento_det_cuenta_tenant',
+      columns: [table.cuentaId, table.rucAccountId],
+      foreignColumns: [planCuentas.id, planCuentas.rucAccountId],
+    }).onDelete('restrict'),
+    index('idx_asiento_det_asiento').on(table.rucAccountId, table.asientoId),
+    index('idx_asiento_det_cuenta').on(table.rucAccountId, table.cuentaId),
+    check('chk_asiento_det_no_neg', sql`${table.debe} >= 0 AND ${table.haber} >= 0`),
+    check(
+      'chk_asiento_det_un_lado',
+      sql`(${table.debe} > 0 AND ${table.haber} = 0) OR (${table.haber} > 0 AND ${table.debe} = 0)`
+    ),
+  ]
+);
+
+// ----------------------------------------------------------------------------
+// 11. MOTOR XML/ZIP -> ASIENTOS AUTOMÁTICOS
+// ----------------------------------------------------------------------------
+
+export const importBatches = pgTable(
+  'import_batches',
+  {
+    id: serial('id').primaryKey(),
+    rucAccountId: integer('ruc_account_id')
+      .references(() => rucAccounts.id, { onDelete: 'cascade' })
+      .notNull(),
+    tipo: varchar('tipo', { length: 24 }).$type<ImportBatchTipo>().notNull(),
+    nombreArchivo: text('nombre_archivo').notNull(),
+    fileHashSha256: char('file_hash_sha256', { length: 64 }).notNull(),
+    totalRegistros: integer('total_registros').default(0).notNull(),
+    procesados: integer('procesados').default(0).notNull(),
+    duplicados: integer('duplicados').default(0).notNull(),
+    errores: integer('errores').default(0).notNull(),
+    estado: varchar('estado', { length: 16 })
+      .$type<ImportBatchEstado>()
+      .default('PREVIEW')
+      .notNull(),
+    resumenJson: jsonb('resumen_json').$type<Record<string, unknown>>().default({}).notNull(),
+    createdByUserId: integer('created_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_import_batches_hash_tenant').on(
+      table.rucAccountId,
+      table.tipo,
+      table.fileHashSha256
+    ),
+    index('idx_import_batches_tenant_time').on(table.rucAccountId, table.createdAt),
+    check(
+      'chk_import_batch_tipo',
+      sql`${table.tipo} IN ('XML_COMPRAS', 'XML_VENTAS', 'ZIP_SRI', 'EXCEL_ATS', 'EXTRACTO_BANCARIO')`
+    ),
+    check(
+      'chk_import_batch_estado',
+      sql`${table.estado} IN ('PENDIENTE', 'PREVIEW', 'CONTABILIZADO', 'ERROR')`
+    ),
+  ]
+);
+
+export const reglasContables = pgTable(
+  'reglas_contables',
+  {
+    id: serial('id').primaryKey(),
+    rucAccountId: integer('ruc_account_id')
+      .references(() => rucAccounts.id, { onDelete: 'cascade' })
+      .notNull(),
+    nombre: text('nombre').notNull(),
+    prioridad: integer('prioridad').default(100).notNull(),
+    ambito: varchar('ambito', { length: 16 }).$type<ReglaAmbito>().notNull(),
+    rucContraparte: varchar('ruc_contraparte', { length: 13 }),
+    codigoProducto: text('codigo_producto'),
+    sustentoTributario: char('sustento_tributario', { length: 2 }),
+    ivaCodigo: varchar('iva_codigo', { length: 2 }),
+    codigoRetencion: varchar('codigo_retencion', { length: 10 }),
+    cuentaDebeCodigo: varchar('cuenta_debe_codigo', { length: 32 }).notNull(),
+    cuentaHaberCodigo: varchar('cuenta_haber_codigo', { length: 32 }).notNull(),
+    activa: boolean('activa').default(true).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('idx_reglas_contables_lookup').on(
+      table.rucAccountId,
+      table.ambito,
+      table.activa,
+      table.prioridad
+    ),
+    check('chk_regla_ambito', sql`${table.ambito} IN ('COMPRA', 'VENTA', 'RETENCION', 'NC', 'ND', 'BANCO')`),
+    check(
+      'chk_regla_ruc',
+      sql`${table.rucContraparte} IS NULL OR ${table.rucContraparte} ~ '^[0-9]{13}$'`
+    ),
+  ]
+);
+
+// ----------------------------------------------------------------------------
+// 12. CARTERA (CXC Y CXP)
+// ----------------------------------------------------------------------------
+
+export const cuentasDocumentos = pgTable(
+  'cuentas_documentos',
+  {
+    id: serial('id').primaryKey(),
+    rucAccountId: integer('ruc_account_id')
+      .references(() => rucAccounts.id, { onDelete: 'cascade' })
+      .notNull(),
+    tipoCartera: varchar('tipo_cartera', { length: 4 }).$type<CarteraTipo>().notNull(),
+    origenTipo: varchar('origen_tipo', { length: 16 }).default('MANUAL').notNull(),
+    comprobanteId: integer('comprobante_id'),
+    recibidoId: integer('recibido_id'),
+    numeroDocumento: varchar('numero_documento', { length: 40 }).notNull(),
+    terceroIdentificacion: varchar('tercero_identificacion', { length: 20 }).notNull(),
+    terceroNombre: text('tercero_nombre').notNull(),
+    fechaEmision: date('fecha_emision').notNull(),
+    fechaVencimiento: date('fecha_vencimiento').notNull(),
+    moneda: char('moneda', { length: 3 }).default('USD').notNull(),
+    montoOriginal: numeric('monto_original', { precision: 14, scale: 2 }).notNull(),
+    saldoPendiente: numeric('saldo_pendiente', { precision: 14, scale: 2 }).notNull(),
+    estado: varchar('estado', { length: 16 }).$type<PagoEstado>().default('PENDIENTE').notNull(),
+    idempotencyKey: text('idempotency_key').notNull(),
+    notas: text('notas'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique('uq_cuentas_doc_id_tenant').on(table.id, table.rucAccountId),
+    uniqueIndex('uq_cuentas_doc_idem_tenant').on(table.rucAccountId, table.idempotencyKey),
+    foreignKey({
+      name: 'fk_cdoc_comprobante_tenant',
+      columns: [table.comprobanteId, table.rucAccountId],
+      foreignColumns: [comprobantes.id, comprobantes.rucAccountId],
+    }).onDelete('set null'),
+    foreignKey({
+      name: 'fk_cdoc_recibido_tenant',
+      columns: [table.recibidoId, table.rucAccountId],
+      foreignColumns: [recibidos.id, recibidos.rucAccountId],
+    }).onDelete('set null'),
+    index('idx_cuentas_doc_aging').on(
+      table.rucAccountId,
+      table.tipoCartera,
+      table.estado,
+      table.fechaVencimiento
+    ),
+    check('chk_cdoc_tipo_cartera', sql`${table.tipoCartera} IN ('CXC', 'CXP')`),
+    check('chk_cdoc_estado', sql`${table.estado} IN ('PENDIENTE', 'PARCIAL', 'PAGADO', 'ANULADO')`),
+    check('chk_cdoc_origen', sql`${table.origenTipo} IN ('COMPROBANTE', 'RECIBIDO', 'MANUAL', 'SALDO_INICIAL')`),
+    check('chk_cdoc_montos', sql`${table.montoOriginal} > 0 AND ${table.saldoPendiente} >= 0`),
+    check('chk_cdoc_fechas', sql`${table.fechaVencimiento} >= ${table.fechaEmision}`),
+  ]
+);
+
+export const pagosAplicados = pgTable(
+  'pagos_aplicados',
+  {
+    id: serial('id').primaryKey(),
+    rucAccountId: integer('ruc_account_id')
+      .references(() => rucAccounts.id, { onDelete: 'cascade' })
+      .notNull(),
+    cuentaDocId: integer('cuenta_doc_id').notNull(),
+    fechaPago: date('fecha_pago').notNull(),
+    tipoPago: varchar('tipo_pago', { length: 20 }).$type<PagoAplicadoTipo>().notNull(),
+    referencia: text('referencia').default('').notNull(),
+    montoAplicado: numeric('monto_aplicado', { precision: 14, scale: 2 }).notNull(),
+    esSobrepago: boolean('es_sobrepago').default(false).notNull(),
+    sobrepagoMotivo: text('sobrepago_motivo'),
+    asientoId: integer('asiento_id'),
+    idempotencyKey: text('idempotency_key').notNull(),
+    anulado: boolean('anulado').default(false).notNull(),
+    createdByUserId: integer('created_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_pagos_idem_tenant').on(table.rucAccountId, table.idempotencyKey),
+    foreignKey({
+      name: 'fk_pago_cdoc_tenant',
+      columns: [table.cuentaDocId, table.rucAccountId],
+      foreignColumns: [cuentasDocumentos.id, cuentasDocumentos.rucAccountId],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'fk_pago_asiento_tenant',
+      columns: [table.asientoId, table.rucAccountId],
+      foreignColumns: [asientosContables.id, asientosContables.rucAccountId],
+    }).onDelete('set null'),
+    index('idx_pagos_cdoc').on(table.rucAccountId, table.cuentaDocId, table.anulado),
+    check(
+      'chk_pago_tipo',
+      sql`${table.tipoPago} IN ('EFECTIVO', 'TRANSFERENCIA', 'CHEQUE', 'TARJETA', 'RETENCION_CRUCE', 'NC_CRUCE', 'COMPENSACION')`
+    ),
+    check('chk_pago_monto_pos', sql`${table.montoAplicado} > 0`),
+  ]
+);
+
+// ----------------------------------------------------------------------------
+// 13. NÓMINA Y TALENTO HUMANO (ECUADOR: IESS + BENEFICIOS SOCIALES)
+// ----------------------------------------------------------------------------
+
+export const empleados = pgTable(
+  'empleados',
+  {
+    id: serial('id').primaryKey(),
+    rucAccountId: integer('ruc_account_id')
+      .references(() => rucAccounts.id, { onDelete: 'cascade' })
+      .notNull(),
+    identificacion: varchar('identificacion', { length: 20 }).notNull(),
+    tipoIdentificacion: varchar('tipo_identificacion', { length: 2 }).default('05').notNull(),
+    nombres: text('nombres').notNull(),
+    apellidos: text('apellidos').notNull(),
+    email: text('email'),
+    fechaIngreso: date('fecha_ingreso').notNull(),
+    fechaSalida: date('fecha_salida'),
+    tipoContrato: varchar('tipo_contrato', { length: 24 }).default('INDEFINIDO').notNull(),
+    cargo: text('cargo').default('COLABORADOR').notNull(),
+    sueldoBase: numeric('sueldo_base', { precision: 14, scale: 2 }).notNull(),
+    acumulaXiii: boolean('acumula_xiii').default(true).notNull(),
+    acumulaXiv: boolean('acumula_xiv').default(true).notNull(),
+    acumulaFondoReserva: boolean('acumula_fondo_reserva').default(true).notNull(),
+    aplicaFondoReserva: boolean('aplica_fondo_reserva').default(false).notNull(),
+    bancoNombre: text('banco_nombre'),
+    tipoCuenta: varchar('tipo_cuenta', { length: 16 }),
+    numeroCuenta: varchar('numero_cuenta', { length: 40 }),
+    activo: boolean('activo').default(true).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique('uq_empleados_id_tenant').on(table.id, table.rucAccountId),
+    uniqueIndex('uq_empleados_ident_tenant').on(table.rucAccountId, table.identificacion),
+    index('idx_empleados_activo').on(table.rucAccountId, table.activo),
+    check('chk_emp_sueldo', sql`${table.sueldoBase} > 0`),
+    check('chk_emp_fechas', sql`${table.fechaSalida} IS NULL OR ${table.fechaSalida} >= ${table.fechaIngreso}`),
+  ]
+);
+
+export const rubrosNomina = pgTable(
+  'rubros_nomina',
+  {
+    id: serial('id').primaryKey(),
+    rucAccountId: integer('ruc_account_id')
+      .references(() => rucAccounts.id, { onDelete: 'cascade' })
+      .notNull(),
+    codigo: varchar('codigo', { length: 24 }).notNull(),
+    nombre: text('nombre').notNull(),
+    tipo: varchar('tipo', { length: 20 }).$type<RubroNominaTipo>().notNull(),
+    porcentaje: numeric('porcentaje', { precision: 6, scale: 3 }).default('0.000').notNull(),
+    montoFijo: numeric('monto_fijo', { precision: 14, scale: 2 }).default('0.00').notNull(),
+    esIess: boolean('es_iess').default(false).notNull(),
+    gravableIess: boolean('gravable_iess').default(true).notNull(),
+    cuentaDebeCodigo: varchar('cuenta_debe_codigo', { length: 32 }),
+    cuentaHaberCodigo: varchar('cuenta_haber_codigo', { length: 32 }),
+    esSistema: boolean('es_sistema').default(false).notNull(),
+    activo: boolean('activo').default(true).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_rubros_codigo_tenant').on(table.rucAccountId, table.codigo),
+    check(
+      'chk_rubro_tipo',
+      sql`${table.tipo} IN ('INGRESO', 'DESCUENTO', 'APORTE_PERSONAL', 'APORTE_PATRONAL', 'PROVISION')`
+    ),
+    check('chk_rubro_pct', sql`${table.porcentaje} >= 0 AND ${table.porcentaje} <= 100`),
+  ]
+);
+
+export const rolesPago = pgTable(
+  'roles_pago',
+  {
+    id: serial('id').primaryKey(),
+    rucAccountId: integer('ruc_account_id')
+      .references(() => rucAccounts.id, { onDelete: 'cascade' })
+      .notNull(),
+    periodoClave: varchar('periodo_clave', { length: 7 }).notNull(),
+    fechaPago: date('fecha_pago').notNull(),
+    sbuVigente: numeric('sbu_vigente', { precision: 10, scale: 2 }).default('470.00').notNull(),
+    totalIngresos: numeric('total_ingresos', { precision: 14, scale: 2 }).default('0.00').notNull(),
+    totalDescuentos: numeric('total_descuentos', { precision: 14, scale: 2 }).default('0.00').notNull(),
+    totalIessPersonal: numeric('total_iess_personal', { precision: 14, scale: 2 })
+      .default('0.00')
+      .notNull(),
+    totalIessPatronal: numeric('total_iess_patronal', { precision: 14, scale: 2 })
+      .default('0.00')
+      .notNull(),
+    totalProvisiones: numeric('total_provisiones', { precision: 14, scale: 2 })
+      .default('0.00')
+      .notNull(),
+    totalNetoPagar: numeric('total_neto_pagar', { precision: 14, scale: 2 })
+      .default('0.00')
+      .notNull(),
+    estado: varchar('estado', { length: 16 })
+      .$type<RolPagoEstado>()
+      .default('BORRADOR')
+      .notNull(),
+    asientoId: integer('asiento_id'),
+    idempotencyKey: text('idempotency_key').notNull(),
+    createdByUserId: integer('created_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique('uq_roles_pago_id_tenant').on(table.id, table.rucAccountId),
+    uniqueIndex('uq_roles_pago_idem_tenant').on(table.rucAccountId, table.idempotencyKey),
+    uniqueIndex('uq_roles_pago_periodo_activo')
+      .on(table.rucAccountId, table.periodoClave)
+      .where(sql`${table.estado} <> 'ANULADO'`),
+    foreignKey({
+      name: 'fk_rol_asiento_tenant',
+      columns: [table.asientoId, table.rucAccountId],
+      foreignColumns: [asientosContables.id, asientosContables.rucAccountId],
+    }).onDelete('set null'),
+    check('chk_rol_periodo', sql`${table.periodoClave} ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'`),
+    check('chk_rol_estado', sql`${table.estado} IN ('BORRADOR', 'APROBADO', 'CONTABILIZADO', 'ANULADO')`),
+    check('chk_rol_sbu', sql`${table.sbuVigente} > 0`),
+  ]
+);
+
+export const rolesPagoDetalle = pgTable(
+  'roles_pago_detalle',
+  {
+    id: serial('id').primaryKey(),
+    rucAccountId: integer('ruc_account_id')
+      .references(() => rucAccounts.id, { onDelete: 'cascade' })
+      .notNull(),
+    rolId: integer('rol_id').notNull(),
+    empleadoId: integer('empleado_id').notNull(),
+    diasTrabajados: integer('dias_trabajados').default(30).notNull(),
+    sueldoGanado: numeric('sueldo_ganado', { precision: 14, scale: 2 }).default('0.00').notNull(),
+    horasExtra: numeric('horas_extra', { precision: 14, scale: 2 }).default('0.00').notNull(),
+    bonificaciones: numeric('bonificaciones', { precision: 14, scale: 2 }).default('0.00').notNull(),
+    otrosIngresos: numeric('otros_ingresos', { precision: 14, scale: 2 }).default('0.00').notNull(),
+    aporteIessPersonal: numeric('aporte_iess_personal', { precision: 14, scale: 2 })
+      .default('0.00')
+      .notNull(),
+    otrosDescuentos: numeric('otros_descuentos', { precision: 14, scale: 2 })
+      .default('0.00')
+      .notNull(),
+    liquidoRecibir: numeric('liquido_recibir', { precision: 14, scale: 2 }).default('0.00').notNull(),
+    aporteIessPatronal: numeric('aporte_iess_patronal', { precision: 14, scale: 2 })
+      .default('0.00')
+      .notNull(),
+    provXiii: numeric('prov_xiii', { precision: 14, scale: 2 }).default('0.00').notNull(),
+    provXiv: numeric('prov_xiv', { precision: 14, scale: 2 }).default('0.00').notNull(),
+    provVacaciones: numeric('prov_vacaciones', { precision: 14, scale: 2 }).default('0.00').notNull(),
+    provFondoReserva: numeric('prov_fondo_reserva', { precision: 14, scale: 2 })
+      .default('0.00')
+      .notNull(),
+    desgloseJson: jsonb('desglose_json').$type<Record<string, unknown>>().default({}).notNull(),
+  },
+  (table) => [
+    uniqueIndex('uq_rol_det_emp').on(table.rucAccountId, table.rolId, table.empleadoId),
+    foreignKey({
+      name: 'fk_rol_det_rol_tenant',
+      columns: [table.rolId, table.rucAccountId],
+      foreignColumns: [rolesPago.id, rolesPago.rucAccountId],
+    }).onDelete('cascade'),
+    foreignKey({
+      name: 'fk_rol_det_emp_tenant',
+      columns: [table.empleadoId, table.rucAccountId],
+      foreignColumns: [empleados.id, empleados.rucAccountId],
+    }).onDelete('restrict'),
+    check('chk_rol_det_dias', sql`${table.diasTrabajados} >= 1 AND ${table.diasTrabajados} <= 31`),
+  ]
+);
+
+// ----------------------------------------------------------------------------
+// 14. BANCOS Y CONCILIACIÓN BANCARIA
+// ----------------------------------------------------------------------------
+
+export const cuentasBancarias = pgTable(
+  'cuentas_bancarias',
+  {
+    id: serial('id').primaryKey(),
+    rucAccountId: integer('ruc_account_id')
+      .references(() => rucAccounts.id, { onDelete: 'cascade' })
+      .notNull(),
+    banco: text('banco').notNull(),
+    numeroCuenta: varchar('numero_cuenta', { length: 40 }).notNull(),
+    tipoCuenta: varchar('tipo_cuenta', { length: 16 }).default('CORRIENTE').notNull(),
+    moneda: char('moneda', { length: 3 }).default('USD').notNull(),
+    cuentaContableId: integer('cuenta_contable_id').notNull(),
+    saldoInicial: numeric('saldo_inicial', { precision: 14, scale: 2 }).default('0.00').notNull(),
+    activa: boolean('activa').default(true).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique('uq_ctas_bancarias_id_tenant').on(table.id, table.rucAccountId),
+    uniqueIndex('uq_ctas_bancarias_num_tenant').on(
+      table.rucAccountId,
+      table.banco,
+      table.numeroCuenta
+    ),
+    foreignKey({
+      name: 'fk_cta_bancaria_plan_tenant',
+      columns: [table.cuentaContableId, table.rucAccountId],
+      foreignColumns: [planCuentas.id, planCuentas.rucAccountId],
+    }).onDelete('restrict'),
+    check('chk_cta_bancaria_tipo', sql`${table.tipoCuenta} IN ('CORRIENTE', 'AHORROS', 'TARJETA')`),
+  ]
+);
+
+export const extractosBancarios = pgTable(
+  'extractos_bancarios',
+  {
+    id: serial('id').primaryKey(),
+    rucAccountId: integer('ruc_account_id')
+      .references(() => rucAccounts.id, { onDelete: 'cascade' })
+      .notNull(),
+    cuentaBancariaId: integer('cuenta_bancaria_id').notNull(),
+    periodoClave: varchar('periodo_clave', { length: 7 }).notNull(),
+    formato: varchar('formato', { length: 12 }).default('CSV').notNull(),
+    nombreArchivo: text('nombre_archivo').notNull(),
+    fileHashSha256: char('file_hash_sha256', { length: 64 }).notNull(),
+    saldoInicial: numeric('saldo_inicial', { precision: 14, scale: 2 }).default('0.00').notNull(),
+    saldoFinal: numeric('saldo_final', { precision: 14, scale: 2 }).default('0.00').notNull(),
+    totalMovimientos: integer('total_movimientos').default(0).notNull(),
+    createdByUserId: integer('created_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique('uq_extractos_id_tenant').on(table.id, table.rucAccountId),
+    uniqueIndex('uq_extractos_hash_cuenta').on(
+      table.rucAccountId,
+      table.cuentaBancariaId,
+      table.fileHashSha256
+    ),
+    foreignKey({
+      name: 'fk_extracto_cta_tenant',
+      columns: [table.cuentaBancariaId, table.rucAccountId],
+      foreignColumns: [cuentasBancarias.id, cuentasBancarias.rucAccountId],
+    }).onDelete('cascade'),
+    check('chk_extracto_formato', sql`${table.formato} IN ('CSV', 'XLSX', 'OFX', 'MANUAL')`),
+    check('chk_extracto_periodo', sql`${table.periodoClave} ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'`),
+  ]
+);
+
+export const movimientosBancarios = pgTable(
+  'movimientos_bancarios',
+  {
+    id: serial('id').primaryKey(),
+    rucAccountId: integer('ruc_account_id')
+      .references(() => rucAccounts.id, { onDelete: 'cascade' })
+      .notNull(),
+    cuentaBancariaId: integer('cuenta_bancaria_id').notNull(),
+    extractoId: integer('extracto_id'),
+    fecha: date('fecha').notNull(),
+    referencia: text('referencia').default('').notNull(),
+    descripcion: text('descripcion').notNull(),
+    tipo: varchar('tipo', { length: 10 }).$type<MovimientoBancarioTipo>().notNull(),
+    monto: numeric('monto', { precision: 14, scale: 2 }).notNull(),
+    fingerprintHash: char('fingerprint_hash', { length: 64 }).notNull(),
+    estadoConciliacion: varchar('estado_conciliacion', { length: 16 })
+      .$type<MovimientoConciliacionEstado>()
+      .default('PENDIENTE')
+      .notNull(),
+    asientoId: integer('asiento_id'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique('uq_mov_bancarios_id_tenant').on(table.id, table.rucAccountId),
+    uniqueIndex('uq_mov_bancarios_fp_cuenta').on(
+      table.rucAccountId,
+      table.cuentaBancariaId,
+      table.fingerprintHash
+    ),
+    foreignKey({
+      name: 'fk_mov_cta_tenant',
+      columns: [table.cuentaBancariaId, table.rucAccountId],
+      foreignColumns: [cuentasBancarias.id, cuentasBancarias.rucAccountId],
+    }).onDelete('cascade'),
+    foreignKey({
+      name: 'fk_mov_extracto_tenant',
+      columns: [table.extractoId, table.rucAccountId],
+      foreignColumns: [extractosBancarios.id, extractosBancarios.rucAccountId],
+    }).onDelete('set null'),
+    foreignKey({
+      name: 'fk_mov_asiento_tenant',
+      columns: [table.asientoId, table.rucAccountId],
+      foreignColumns: [asientosContables.id, asientosContables.rucAccountId],
+    }).onDelete('set null'),
+    index('idx_mov_bancarios_fecha').on(table.rucAccountId, table.cuentaBancariaId, table.fecha),
+    check('chk_mov_tipo', sql`${table.tipo} IN ('DEBITO', 'CREDITO')`),
+    check('chk_mov_monto_pos', sql`${table.monto} > 0`),
+    check('chk_mov_estado_conc', sql`${table.estadoConciliacion} IN ('PENDIENTE', 'CONCILIADO', 'AJUSTADO')`),
+  ]
+);
+
+export const conciliacionesBancarias = pgTable(
+  'conciliaciones_bancarias',
+  {
+    id: serial('id').primaryKey(),
+    rucAccountId: integer('ruc_account_id')
+      .references(() => rucAccounts.id, { onDelete: 'cascade' })
+      .notNull(),
+    cuentaBancariaId: integer('cuenta_bancaria_id').notNull(),
+    periodoClave: varchar('periodo_clave', { length: 7 }).notNull(),
+    fechaCorte: date('fecha_corte').notNull(),
+    saldoBanco: numeric('saldo_banco', { precision: 14, scale: 2 }).default('0.00').notNull(),
+    saldoLibros: numeric('saldo_libros', { precision: 14, scale: 2 }).default('0.00').notNull(),
+    depositosTransito: numeric('depositos_transito', { precision: 14, scale: 2 })
+      .default('0.00')
+      .notNull(),
+    chequesGiradosNoCobrados: numeric('cheques_girados_no_cobrados', { precision: 14, scale: 2 })
+      .default('0.00')
+      .notNull(),
+    ndNoRegistradas: numeric('nd_no_registradas', { precision: 14, scale: 2 })
+      .default('0.00')
+      .notNull(),
+    ncNoRegistradas: numeric('nc_no_registradas', { precision: 14, scale: 2 })
+      .default('0.00')
+      .notNull(),
+    diferencia: numeric('diferencia', { precision: 14, scale: 2 }).default('0.00').notNull(),
+    estado: varchar('estado', { length: 16 })
+      .$type<ConciliacionEstado>()
+      .default('BORRADOR')
+      .notNull(),
+    cerradaAt: timestamp('cerrada_at', { withTimezone: true }),
+    cerradaByUserId: integer('cerrada_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    unique('uq_conciliaciones_id_tenant').on(table.id, table.rucAccountId),
+    uniqueIndex('uq_conciliaciones_cta_periodo').on(
+      table.rucAccountId,
+      table.cuentaBancariaId,
+      table.periodoClave
+    ),
+    foreignKey({
+      name: 'fk_conc_cta_tenant',
+      columns: [table.cuentaBancariaId, table.rucAccountId],
+      foreignColumns: [cuentasBancarias.id, cuentasBancarias.rucAccountId],
+    }).onDelete('cascade'),
+    check('chk_conc_periodo', sql`${table.periodoClave} ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'`),
+    check('chk_conc_estado', sql`${table.estado} IN ('BORRADOR', 'CERRADA', 'CONCILIADA')`),
+  ]
+);
+
+export const conciliacionItems = pgTable(
+  'conciliacion_items',
+  {
+    id: serial('id').primaryKey(),
+    rucAccountId: integer('ruc_account_id')
+      .references(() => rucAccounts.id, { onDelete: 'cascade' })
+      .notNull(),
+    conciliacionId: integer('conciliacion_id').notNull(),
+    movimientoBancarioId: integer('movimiento_bancario_id'),
+    asientoDetalleId: integer('asiento_detalle_id'),
+    tipoMatch: varchar('tipo_match', { length: 16 }).default('AUTO').notNull(),
+    monto: numeric('monto', { precision: 14, scale: 2 }).notNull(),
+    confirmado: boolean('confirmado').default(true).notNull(),
+    nota: text('nota'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      name: 'fk_conc_item_conc_tenant',
+      columns: [table.conciliacionId, table.rucAccountId],
+      foreignColumns: [conciliacionesBancarias.id, conciliacionesBancarias.rucAccountId],
+    }).onDelete('cascade'),
+    foreignKey({
+      name: 'fk_conc_item_mov_tenant',
+      columns: [table.movimientoBancarioId, table.rucAccountId],
+      foreignColumns: [movimientosBancarios.id, movimientosBancarios.rucAccountId],
+    }).onDelete('restrict'),
+    foreignKey({
+      name: 'fk_conc_item_adet_tenant',
+      columns: [table.asientoDetalleId, table.rucAccountId],
+      foreignColumns: [asientosDetalle.id, asientosDetalle.rucAccountId],
+    }).onDelete('restrict'),
+    uniqueIndex('uq_conc_item_mov_unique')
+      .on(table.rucAccountId, table.conciliacionId, table.movimientoBancarioId)
+      .where(sql`${table.movimientoBancarioId} IS NOT NULL`),
+    check('chk_conc_item_tipo', sql`${table.tipoMatch} IN ('AUTO', 'MANUAL', 'AJUSTE_ND', 'AJUSTE_NC')`),
+  ]
+);
+
+// ----------------------------------------------------------------------------
+// 15. PLANES Y CUOTAS SAAS
+// ----------------------------------------------------------------------------
+
+export const planes = pgTable(
+  'planes',
+  {
+    id: varchar('id', { length: 24 }).primaryKey(),
+    nombre: text('nombre').notNull(),
+    precioMensual: numeric('precio_mensual', { precision: 10, scale: 2 }).notNull(),
+    precioAnual: numeric('precio_anual', { precision: 10, scale: 2 }).notNull(),
+    maxRucsBase: integer('max_rucs_base').default(1).notNull(),
+    cuotaTicketsMes: integer('cuota_tickets_mes').default(5).notNull(),
+    modulosDefaultJson: jsonb('modulos_default_json').$type<Record<string, boolean>>().default({}).notNull(),
+    activo: boolean('activo').default(true).notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    check('chk_planes_precios', sql`${table.precioMensual} >= 0 AND ${table.precioAnual} >= 0`),
+    check('chk_planes_limites', sql`${table.maxRucsBase} >= 1 AND ${table.cuotaTicketsMes} >= 0`),
+  ]
+);
+
+export const suscripcionesRuc = pgTable(
+  'suscripciones_ruc',
+  {
+    id: serial('id').primaryKey(),
+    rucAccountId: integer('ruc_account_id')
+      .notNull()
+      .unique()
+      .references(() => rucAccounts.id, { onDelete: 'cascade' }),
+    planId: varchar('plan_id', { length: 24 })
+      .notNull()
+      .references(() => planes.id, { onDelete: 'restrict' }),
+    estado: varchar('estado', { length: 20 }).default('PRUEBA').notNull(),
+    ciclo: varchar('ciclo', { length: 12 }).default('MENSUAL').notNull(),
+    maxRucs: integer('max_rucs').default(1).notNull(),
+    cuotaTicketsMes: integer('cuota_tickets_mes').default(5).notNull(),
+    tarifaMensual: numeric('tarifa_mensual', { precision: 10, scale: 2 }).default('0.00').notNull(),
+    fechaInicio: date('fecha_inicio'),
+    fechaFinPrueba: date('fecha_fin_prueba'),
+    fechaVencimiento: date('fecha_vencimiento'),
+    updatedBy: text('updated_by'),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    check('chk_susc_estado', sql`${table.estado} IN ('ACTIVO', 'PRUEBA', 'PENDIENTE_PAGO', 'SUSPENDIDO')`),
+    check('chk_susc_ciclo', sql`${table.ciclo} IN ('MENSUAL', 'ANUAL')`),
+    check('chk_susc_limites', sql`${table.maxRucs} >= 1 AND ${table.cuotaTicketsMes} >= 0`),
+  ]
+);
+
+// ----------------------------------------------------------------------------
+// 16. PARÁMETROS LABORALES ECUADOR POR AÑO (SBU / IESS / PROVISIONES)
+// ----------------------------------------------------------------------------
+
+export const parametrosLaboralesEcuador = pgTable(
+  'parametros_laborales_ecuador',
+  {
+    anio: integer('anio').primaryKey(),
+    sbu: numeric('sbu', { precision: 10, scale: 2 }).notNull(),
+    pctIessPersonal: numeric('pct_iess_personal', { precision: 6, scale: 3 }).notNull(),
+    pctIessPatronal: numeric('pct_iess_patronal', { precision: 6, scale: 3 }).notNull(),
+    pctFondoReserva: numeric('pct_fondo_reserva', { precision: 6, scale: 3 }).notNull(),
+    pctProvXiii: numeric('pct_prov_xiii', { precision: 6, scale: 3 }).notNull(),
+    pctProvVacaciones: numeric('pct_prov_vacaciones', { precision: 6, scale: 3 }).notNull(),
+    vigenteDesde: date('vigente_desde').notNull(),
+    fuenteOficial: text('fuente_oficial').default('Ministerio del Trabajo / IESS Ecuador').notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    check('chk_param_lab_anio', sql`${table.anio} >= 2020 AND ${table.anio} <= 2100`),
+    check('chk_param_lab_sbu', sql`${table.sbu} > 0`),
+    check('chk_param_lab_iess_pers', sql`${table.pctIessPersonal} >= 0 AND ${table.pctIessPersonal} <= 100`),
+    check('chk_param_lab_iess_pat', sql`${table.pctIessPatronal} >= 0 AND ${table.pctIessPatronal} <= 100`),
+    check('chk_param_lab_fr', sql`${table.pctFondoReserva} >= 0 AND ${table.pctFondoReserva} <= 100`),
+    check('chk_param_lab_xiii', sql`${table.pctProvXiii} >= 0 AND ${table.pctProvXiii} <= 100`),
+    check('chk_param_lab_vac', sql`${table.pctProvVacaciones} >= 0 AND ${table.pctProvVacaciones} <= 100`),
+  ]
 );
 

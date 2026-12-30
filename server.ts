@@ -27,6 +27,8 @@ import {
   inviteOrCreateRucMember,
   listActiveSessionsCount,
   listAuditLogs,
+  listDeadLetterSriJobs,
+  listGlobalAuditLogs,
   listGuiasRemision,
   listRetencionesByAccount,
   listRucMemberships,
@@ -38,6 +40,61 @@ import {
   revokeAllAccountSessions,
   updateRucMember,
 } from './src/db/erpRepository.ts';
+import {
+  createAsientoContable,
+  ensurePlanCuentasSeeded,
+  getAccountingReports,
+  listAsientosContables,
+  listPeriodosContables,
+  listPlanCuentas,
+  postBorradorAsiento,
+  reverseAsientoContable,
+  setPeriodoEstado,
+  upsertCuentaContable,
+} from './src/db/accountingRepository.ts';
+import {
+  deleteReglaContable,
+  listImportBatches,
+  listReglasContables,
+  previewAndCommitXmlAccountingBatch,
+  upsertReglaContable,
+} from './src/db/xmlAccountingService.ts';
+import { validateFiscalComplianceForPeriod } from './src/db/fiscalComplianceService.ts';
+import {
+  applyPagoToDocumento,
+  createManualCuentaDocumento,
+  getCarteraAgingReport,
+  listCuentasDocumentos,
+  syncCarteraFromComprobantes,
+} from './src/db/carteraRepository.ts';
+import {
+  generateRolPago,
+  getLaborParamsForYear,
+  getRolPagoDetalle,
+  listEmpleados,
+  listParametrosLaborales,
+  listRolesPago,
+  listRubrosNomina,
+  upsertEmpleado,
+  upsertParametroLaboral,
+} from './src/db/nominaRepository.ts';
+import {
+  closeConciliacionBancaria,
+  createCuentaBancaria,
+  importExtractoBancario,
+  listConciliacionesBancarias,
+  listCuentasBancarias,
+  listMovimientosBancarios,
+  parseOfxStatementText,
+  registerBankAdjustmentAsiento,
+  runAutoConciliacionBancaria,
+} from './src/db/bankingRepository.ts';
+import {
+  getMonthlyTicketQuotaStatus,
+  getTenantEffectivePlanFromDb,
+  listPlanesCatalog,
+} from './src/db/saasPlansRepository.ts';
+import type { PlanModuleKey } from './src/types/plans.ts';
 import {
   createCompanyUnderPortfolioUser,
   getPortfolioAlerts,
@@ -694,6 +751,46 @@ async function startServer() {
   });
 
   // --- Multi-Company / Multi-Accountant Portfolio API ---
+  const requirePlanModule =
+    (moduleKey: PlanModuleKey, labelEs: string, requiredPlans: string[]) =>
+    async (req: AuthenticatedRequest, res: Response, next: () => void) => {
+      try {
+        const rucAccountId = req.authSession?.rucAccountId;
+        if (!rucAccountId) {
+          res.status(401).json({ error: 'Sesión no válida.' });
+          return;
+        }
+        const plan = await getTenantEffectivePlanFromDb(rucAccountId);
+        if (!plan) {
+          res.status(404).json({ error: 'Empresa no encontrada.' });
+          return;
+        }
+        if (!plan.isDemo && plan.estadoPago === 'SUSPENDIDO') {
+          res.status(403).json({
+            error: 'La suscripción de esta empresa está suspendida.',
+            code: 'PLAN_SUSPENDED',
+            module: moduleKey,
+            currentPlanId: plan.planId,
+          });
+          return;
+        }
+        if (!plan.modules[moduleKey]) {
+          res.status(403).json({
+            error: `El módulo ${labelEs} no está incluido en tu plan actual (${plan.planId}). Actualiza a ${requiredPlans.join(' o ')}.`,
+            code: 'PLAN_MODULE_REQUIRED',
+            module: moduleKey,
+            currentPlanId: plan.planId,
+            requiredPlans,
+          });
+          return;
+        }
+        next();
+      } catch (err) {
+        console.error(`requirePlanModule(${moduleKey}) error:`, err);
+        res.status(500).json({ error: 'No se pudo verificar los permisos del plan.' });
+      }
+    };
+
   const requirePortfolioAccess = async (
     req: AuthenticatedRequest,
     res: Response,
@@ -705,11 +802,18 @@ async function startServer() {
         res.status(401).json({ error: 'Sesión no válida.' });
         return;
       }
-      const ok = await isUserAuthorizedForPortfolio(uid);
-      if (!ok) {
+      const authorized = await isUserAuthorizedForPortfolio(uid);
+      const rucAccountId = req.authSession?.rucAccountId;
+      const tenantPlan = rucAccountId ? await getTenantEffectivePlanFromDb(rucAccountId) : null;
+      const tenantHasPortal = Boolean(tenantPlan?.modules.portalMultiempresa);
+      if (!authorized && !tenantHasPortal) {
         res.status(403).json({
           error:
-            'Acceso restringido. El Portal Multiempresa es exclusivo para cuentas de Contador.',
+            'Acceso restringido. El Portal de Cuentas / Multiempresa requiere el Plan Contador.',
+          code: 'PLAN_MODULE_REQUIRED',
+          module: 'portalMultiempresa',
+          currentPlanId: tenantPlan?.planId || 'FACTURACION',
+          requiredPlans: ['CONTADOR'],
         });
         return;
       }
@@ -1815,7 +1919,7 @@ async function startServer() {
       }
       try {
         const s = req.authSession!;
-        const updated = await retrySriJobById(s.rucAccountId, jobId);
+        const updated = await retrySriJobById(s.rucAccountId, jobId, s.userId);
         if (!updated) {
           res.status(404).json({ error: 'No se encontró el trabajo reintentable.' });
           return;
@@ -2130,18 +2234,25 @@ async function startServer() {
         return;
       }
 
+      const rucAccId = req.authSession!.rucAccountId > 0 ? req.authSession!.rucAccountId : null;
+      const categoriaStr = typeof body.categoria === 'string' ? body.categoria : 'SOPORTE';
+      let ticketQuota: Awaited<ReturnType<typeof getMonthlyTicketQuotaStatus>> | null = null;
+      if (rucAccId) {
+        ticketQuota = await getMonthlyTicketQuotaStatus(rucAccId).catch(() => null);
+      }
+
       const ticket = await createSupportTicket({
-        rucAccountId: req.authSession!.rucAccountId > 0 ? req.authSession!.rucAccountId : null,
+        rucAccountId: rucAccId,
         userId: req.authSession!.userId,
         ruc: req.authSession!.ruc || onlyDigits(body.ruc || ''),
         razonSocial: typeof body.razonSocial === 'string' ? body.razonSocial : '',
         contactoEmail,
-        categoria: typeof body.categoria === 'string' ? body.categoria : 'SOPORTE',
+        categoria: categoriaStr,
         prioridad: typeof body.prioridad === 'string' ? body.prioridad : 'MEDIA',
         asunto,
         descripcion,
       });
-      res.status(201).json({ ticket });
+      res.status(201).json({ ticket, ticketQuota });
     } catch (error) {
       const errObj = error as { step?: string; pgCode?: string; code?: string; cause?: { code?: string } };
       const step = String(errObj?.step || 'TICKET').replace(/[^A-Z_]/g, '');
@@ -2644,6 +2755,779 @@ async function startServer() {
       }
     }
   );
+
+  // --- Platform Admin: dead-letter SRI jobs & planes catalog ---
+  app.get(
+    '/api/platform-admin/sri-jobs/dead-letter',
+    requirePlatformAdmin,
+    async (req: PlatformAdminRequest, res: Response) => {
+      try {
+        const limit = Number(req.query.limit || 100);
+        const items = await listDeadLetterSriJobs(undefined, Number.isFinite(limit) ? limit : 100);
+        res.json({ items });
+      } catch (error) {
+        console.error('GET /api/platform-admin/sri-jobs/dead-letter error:', error);
+        res.status(500).json({ error: 'No se pudieron consultar los trabajos SRI en dead-letter.' });
+      }
+    }
+  );
+
+  app.get(
+    '/api/platform-admin/planes',
+    requirePlatformAdmin,
+    async (_req: PlatformAdminRequest, res: Response) => {
+      try {
+        const items = await listPlanesCatalog();
+        res.json({ items });
+      } catch (error) {
+        console.error('GET /api/platform-admin/planes error:', error);
+        res.status(500).json({ error: 'No se pudo cargar el catálogo de planes.' });
+      }
+    }
+  );
+
+  app.get(
+    '/api/platform-admin/parametros-laborales',
+    requirePlatformAdmin,
+    async (_req: PlatformAdminRequest, res: Response) => {
+      try {
+        const items = await listParametrosLaborales();
+        res.json({ items });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'No se pudieron listar los parámetros laborales.';
+        res.status(500).json({ error: msg });
+      }
+    }
+  );
+
+  app.put(
+    '/api/platform-admin/parametros-laborales',
+    requirePlatformAdmin,
+    async (req: PlatformAdminRequest, res: Response) => {
+      try {
+        const saved = await upsertParametroLaboral(req.body || {}, {
+          adminEmail: req.platformAdmin?.email || 'platform-admin',
+          ipAddress: req.ip || null,
+          userAgent: req.get('user-agent') || null,
+        });
+        res.json({ item: saved });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'No se pudieron actualizar los parámetros laborales.';
+        res.status(msg.includes('INVALID') ? 400 : 500).json({ error: msg });
+      }
+    }
+  );
+
+  app.get(
+    '/api/platform-admin/audit-logs',
+    requirePlatformAdmin,
+    async (req: PlatformAdminRequest, res: Response) => {
+      try {
+        const rawFilter = String(req.query.filter || 'ALL').toUpperCase();
+        const filter =
+          rawFilter === 'OPERATIVOS' || rawFilter === 'HUERFANOS' ? rawFilter : 'ALL';
+        const limit = Number(req.query.limit || 120);
+        const data = await listGlobalAuditLogs({
+          filter,
+          limit: Number.isFinite(limit) ? limit : 120,
+        });
+        res.json(data);
+      } catch (err) {
+        console.error('GET /api/platform-admin/audit-logs error:', err);
+        res.status(500).json({ error: 'No se pudo cargar la auditoría global.' });
+      }
+    }
+  );
+
+  // =========================================================================
+  // --- ERP Multi-tenant Routes (/api/erp/*) ---
+  // Strictly isolated by req.authSession!.rucAccountId (NEVER client input!)
+  // =========================================================================
+
+  const erpErrorStatus = (msg: string): number => {
+    if (
+      msg.includes('PERIODO_CERRADO') ||
+      msg.includes('CONCILIACION_CERRADA') ||
+      msg.includes('MOVIMIENTO_CONCILIADO_EN_USO') ||
+      msg.includes('ASIENTO_DESCUADRADO') ||
+      msg.includes('ASIENTO_DESBALANCEADO') ||
+      msg.includes('PARTIDA_DOBLE_DESBALANCEADA') ||
+      msg.includes('PARTIDA_DOBLE_CABECERA_DIVERGENTE') ||
+      msg.includes('ASIENTO_NO_ES_BORRADOR') ||
+      msg.includes('SOBREPAGO_RECHAZADO') ||
+      msg.includes('AUDIT_LOG_INMUTABLE')
+    ) {
+      return 409;
+    }
+    if (msg.includes('NO_ENCONTRAD')) return 404;
+    if (msg.includes('INVALID') || msg.includes('REQUERID') || msg.includes('SIN_EMPLEADOS')) return 400;
+    return 500;
+  };
+
+  const sendErpError = (res: Response, err: unknown, msg: string): void => {
+    const errObj = err as { code?: string; cause?: { code?: string; message?: string } };
+    const pgCode = String(errObj?.cause?.code || errObj?.code || '');
+    const causeMsg = String(errObj?.cause?.message || '');
+    const isMissingSchema =
+      pgCode === '42P01' ||
+      pgCode === '42703' ||
+      /relation\s+"?[^"]+"?\s+does not exist|column\s+"?[^"]+"?\s+does not exist/i.test(
+        `${msg} ${causeMsg}`
+      );
+    if (isMissingSchema) {
+      console.error('ERP missing schema object:', { pgCode, causeMsg: causeMsg || msg });
+      res.status(503).json({
+        error:
+          'Este módulo aún requiere ejecutar las migraciones ERP en la base de datos de producción (ver drizzle/migrations/PRODUCTION_RELEASE_CHECKLIST.md).',
+        code: 'ERP_MIGRATION_REQUIRED',
+      });
+      return;
+    }
+    const looksLikeRawSql =
+      /Failed query:|select\s+"|insert into\s+"|update\s+"|delete from\s+"/i.test(msg);
+    if (looksLikeRawSql) {
+      console.error('ERP SQL error:', { pgCode, msg: causeMsg || msg });
+      res.status(500).json({
+        error: 'No se pudo completar la operación en base de datos. Intenta nuevamente más tarde.',
+      });
+      return;
+    }
+    res.status(erpErrorStatus(msg)).json({ error: msg });
+  };
+
+  // --- Contabilidad & Períodos ---
+  app.get('/api/erp/plan-cuentas', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const rucAccountId = req.authSession!.rucAccountId;
+      await ensurePlanCuentasSeeded(rucAccountId);
+      const items = await listPlanCuentas(rucAccountId);
+      res.json({ items });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Error al cargar el plan de cuentas.';
+      sendErpError(res, err, msg);
+    }
+  });
+
+  app.post(
+    '/api/erp/plan-cuentas',
+    requireAuth,
+    requireRole('OWNER', 'ADMIN', 'ACCOUNTANT'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const cuenta = await upsertCuentaContable(req.authSession!.rucAccountId, req.body || {});
+        res.json({ cuenta });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'No se pudo guardar la cuenta contable.';
+        sendErpError(res, err, msg);
+      }
+    }
+  );
+
+  app.get('/api/erp/periodos', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const items = await listPeriodosContables(req.authSession!.rucAccountId);
+      res.json({ items });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'No se pudieron consultar los períodos.';
+      sendErpError(res, err, msg);
+    }
+  });
+
+  app.post(
+    '/api/erp/periodos/estado',
+    requireAuth,
+    requireRole('OWNER', 'ADMIN', 'ACCOUNTANT'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const body = req.body || {};
+      const estadoRaw = String(body.estado || '').toUpperCase();
+      if (!['ABIERTO', 'CERRADO', 'CONCILIADO'].includes(estadoRaw)) {
+        res.status(400).json({ error: 'Estado de período inválido (ABIERTO, CERRADO o CONCILIADO).' });
+        return;
+      }
+      try {
+        const periodo = await setPeriodoEstado({
+          rucAccountId: req.authSession!.rucAccountId,
+          periodoClave: String(body.periodoClave || '').trim(),
+          estado: estadoRaw as 'ABIERTO' | 'CERRADO' | 'CONCILIADO',
+          actorUserId: req.authSession!.userId,
+          motivo: typeof body.motivo === 'string' ? body.motivo.trim() : undefined,
+        });
+        res.json({ periodo });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'No se pudo actualizar el estado del período.';
+        sendErpError(res, err, msg);
+      }
+    }
+  );
+
+  app.get('/api/erp/asientos', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const items = await listAsientosContables(req.authSession!.rucAccountId, {
+        desde: typeof req.query.desde === 'string' ? req.query.desde : undefined,
+        hasta: typeof req.query.hasta === 'string' ? req.query.hasta : undefined,
+        limit: req.query.limit ? Number(req.query.limit) : undefined,
+      });
+      res.json({ items });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'No se pudieron listar los asientos.';
+      sendErpError(res, err, msg);
+    }
+  });
+
+  app.post(
+    '/api/erp/asientos',
+    requireAuth,
+    requireRole('OWNER', 'ADMIN', 'ACCOUNTANT'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const result = await createAsientoContable(req.authSession!.rucAccountId, {
+          ...(req.body || {}),
+          createdByUserId: req.authSession!.userId,
+        });
+        res.status(result.duplicated ? 200 : 201).json(result);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'No se pudo contabilizar el asiento.';
+        sendErpError(res, err, msg);
+      }
+    }
+  );
+
+  app.post(
+    '/api/erp/asientos/:id/reversar',
+    requireAuth,
+    requireRole('OWNER', 'ADMIN', 'ACCOUNTANT'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'ID de asiento inválido.' });
+        return;
+      }
+      try {
+        const result = await reverseAsientoContable({
+          rucAccountId: req.authSession!.rucAccountId,
+          asientoId: id,
+          actorUserId: req.authSession!.userId,
+          motivo: String(req.body?.motivo || 'Reversión contable'),
+        });
+        res.json(result);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'No se pudo reversar el asiento.';
+        sendErpError(res, err, msg);
+      }
+    }
+  );
+
+  app.post(
+    '/api/erp/asientos/:id/contabilizar',
+    requireAuth,
+    requireRole('OWNER', 'ADMIN', 'ACCOUNTANT'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'ID de asiento inválido.' });
+        return;
+      }
+      try {
+        const asiento = await postBorradorAsiento(
+          req.authSession!.rucAccountId,
+          id,
+          req.authSession!.userId
+        );
+        res.json({ asiento });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'No se pudo contabilizar el borrador.';
+        sendErpError(res, err, msg);
+      }
+    }
+  );
+
+  app.get('/api/erp/contabilidad/reportes', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const reportes = await getAccountingReports(req.authSession!.rucAccountId, {
+        desde: typeof req.query.desde === 'string' ? req.query.desde : undefined,
+        hasta: typeof req.query.hasta === 'string' ? req.query.hasta : undefined,
+      });
+      res.json(reportes);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'No se pudieron calcular los reportes contables.';
+      sendErpError(res, err, msg);
+    }
+  });
+
+  // --- Reglas & Motor XML/ZIP -> Asientos ---
+  app.get('/api/erp/reglas-contables', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const items = await listReglasContables(req.authSession!.rucAccountId);
+      res.json({ items });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Error al cargar reglas contables.';
+      sendErpError(res, err, msg);
+    }
+  });
+
+  app.post(
+    '/api/erp/reglas-contables',
+    requireAuth,
+    requireRole('OWNER', 'ADMIN', 'ACCOUNTANT'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const regla = await upsertReglaContable(req.authSession!.rucAccountId, req.body || {});
+        res.json({ regla });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'No se pudo guardar la regla contable.';
+        sendErpError(res, err, msg);
+      }
+    }
+  );
+
+  app.delete(
+    '/api/erp/reglas-contables/:id',
+    requireAuth,
+    requireRole('OWNER', 'ADMIN', 'ACCOUNTANT'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'ID inválido.' });
+        return;
+      }
+      try {
+        const ok = await deleteReglaContable(req.authSession!.rucAccountId, id);
+        if (!ok) {
+          res.status(404).json({ error: 'Regla no encontrada.' });
+          return;
+        }
+        res.json({ ok: true });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'No se pudo eliminar la regla.';
+        sendErpError(res, err, msg);
+      }
+    }
+  );
+
+  app.get('/api/erp/import-batches', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const items = await listImportBatches(req.authSession!.rucAccountId);
+      res.json({ items });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Error al listar lotes de importación.';
+      sendErpError(res, err, msg);
+    }
+  });
+
+  app.post(
+    '/api/erp/import-batches/xml-asientos',
+    requireAuth,
+    requireRole('OWNER', 'ADMIN', 'ACCOUNTANT'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const body = req.body || {};
+        const result = await previewAndCommitXmlAccountingBatch({
+          rucAccountId: req.authSession!.rucAccountId,
+          tipo: 'ZIP_SRI',
+          nombreArchivo: String(body.nombreArchivo || 'LOTE_XML_SRI'),
+          periodoClave: typeof body.periodoClave === 'string' ? body.periodoClave.trim() : undefined,
+          commit: Boolean(body.commit),
+          actorUserId: req.authSession!.userId,
+        });
+        res.json(result);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'No se pudo procesar el lote XML -> asientos.';
+        sendErpError(res, err, msg);
+      }
+    }
+  );
+
+  // --- Validación Fiscal ATS / F103 / F104 ---
+  app.get('/api/erp/fiscal/validar', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const periodo =
+        typeof req.query.periodo === 'string' && req.query.periodo.trim()
+          ? req.query.periodo.trim()
+          : new Date().toISOString().slice(0, 7);
+      const report = await validateFiscalComplianceForPeriod(req.authSession!.rucAccountId, periodo);
+      res.json(report);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'No se pudo validar cumplimiento ATS/F103/F104.';
+      sendErpError(res, err, msg);
+    }
+  });
+
+  // --- Cartera (CxC / CxP) ---
+  app.post(
+    '/api/erp/cartera/sync',
+    requireAuth,
+    requireRole('OWNER', 'ADMIN', 'ACCOUNTANT', 'OPERATOR'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const summary = await syncCarteraFromComprobantes(req.authSession!.rucAccountId);
+        res.json(summary);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'No se pudo sincronizar cartera.';
+        sendErpError(res, err, msg);
+      }
+    }
+  );
+
+  app.get('/api/erp/cartera', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const tipoRaw = String(req.query.tipo || '').toUpperCase();
+      const tipo = tipoRaw === 'CXC' || tipoRaw === 'CXP' ? tipoRaw : undefined;
+      const items = await listCuentasDocumentos(req.authSession!.rucAccountId, tipo);
+      res.json({ items });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'No se pudo consultar cartera.';
+      sendErpError(res, err, msg);
+    }
+  });
+
+  app.get('/api/erp/cartera/aging', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const tipo = String(req.query.tipo || 'CXC').toUpperCase() === 'CXP' ? 'CXP' : 'CXC';
+      const corte = typeof req.query.corte === 'string' ? req.query.corte : undefined;
+      const report = await getCarteraAgingReport(req.authSession!.rucAccountId, tipo, corte);
+      res.json(report);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'No se pudo generar antigüedad de saldos.';
+      sendErpError(res, err, msg);
+    }
+  });
+
+  app.post(
+    '/api/erp/cartera/documentos',
+    requireAuth,
+    requireRole('OWNER', 'ADMIN', 'ACCOUNTANT', 'OPERATOR'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const result = await createManualCuentaDocumento(req.authSession!.rucAccountId, req.body || {});
+        res.status(result.duplicated ? 200 : 201).json(result);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'No se pudo crear el documento de cartera.';
+        sendErpError(res, err, msg);
+      }
+    }
+  );
+
+  app.post(
+    '/api/erp/cartera/documentos/:id/pagos',
+    requireAuth,
+    requireRole('OWNER', 'ADMIN', 'ACCOUNTANT', 'OPERATOR'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const docId = Number(req.params.id);
+      if (!Number.isInteger(docId) || docId <= 0) {
+        res.status(400).json({ error: 'ID de documento inválido.' });
+        return;
+      }
+      try {
+        const body = req.body || {};
+        const result = await applyPagoToDocumento({
+          rucAccountId: req.authSession!.rucAccountId,
+          cuentaDocId: docId,
+          fechaPago: String(body.fechaPago || ''),
+          tipoPago: body.tipoPago || 'TRANSFERENCIA',
+          montoAplicado: Number(body.montoAplicado || 0),
+          referencia: typeof body.referencia === 'string' ? body.referencia : undefined,
+          permitirSobrepago: Boolean(body.permitirSobrepago),
+          sobrepagoMotivo: typeof body.sobrepagoMotivo === 'string' ? body.sobrepagoMotivo : undefined,
+          idempotencyKey: typeof body.idempotencyKey === 'string' ? body.idempotencyKey : undefined,
+          generarAsiento: body.generarAsiento !== false,
+          cuentaContrapartidaCodigo:
+            typeof body.cuentaContrapartidaCodigo === 'string' ? body.cuentaContrapartidaCodigo : undefined,
+          actorUserId: req.authSession!.userId,
+        });
+        res.status(result.duplicated ? 200 : 201).json(result);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'No se pudo aplicar el pago.';
+        sendErpError(res, err, msg);
+      }
+    }
+  );
+
+  // --- Nómina Ecuador (bloqueado por plan en backend) ---
+  const requireNominaPlan = requirePlanModule('nomina', 'Nómina IESS', ['CORPORATIVO', 'CONTADOR']);
+
+  app.get('/api/erp/nomina/empleados', requireAuth, requireNominaPlan, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const items = await listEmpleados(req.authSession!.rucAccountId);
+      res.json({ items });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'No se pudieron cargar los empleados.';
+      sendErpError(res, err, msg);
+    }
+  });
+
+  app.post(
+    '/api/erp/nomina/empleados',
+    requireAuth,
+    requireNominaPlan,
+    requireRole('OWNER', 'ADMIN', 'ACCOUNTANT'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const empleado = await upsertEmpleado(req.authSession!.rucAccountId, req.body || {});
+        res.json({ empleado });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'No se pudo guardar el empleado.';
+        sendErpError(res, err, msg);
+      }
+    }
+  );
+
+  app.get('/api/erp/nomina/rubros', requireAuth, requireNominaPlan, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const items = await listRubrosNomina(req.authSession!.rucAccountId);
+      res.json({ items });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'No se pudieron cargar los rubros de nómina.';
+      sendErpError(res, err, msg);
+    }
+  });
+
+  app.get('/api/erp/nomina/roles', requireAuth, requireNominaPlan, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const items = await listRolesPago(req.authSession!.rucAccountId);
+      res.json({ items });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'No se pudieron listar los roles de pago.';
+      sendErpError(res, err, msg);
+    }
+  });
+
+  app.get('/api/erp/nomina/roles/:id', requireAuth, requireNominaPlan, async (req: AuthenticatedRequest, res: Response) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID de rol inválido.' });
+      return;
+    }
+    try {
+      const rol = await getRolPagoDetalle(req.authSession!.rucAccountId, id);
+      if (!rol) {
+        res.status(404).json({ error: 'Rol de pagos no encontrado.' });
+        return;
+      }
+      res.json({ rol });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Error al cargar el detalle del rol.';
+      sendErpError(res, err, msg);
+    }
+  });
+
+  app.post(
+    '/api/erp/nomina/roles/generar',
+    requireAuth,
+    requireNominaPlan,
+    requireRole('OWNER', 'ADMIN', 'ACCOUNTANT'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const body = req.body || {};
+        const result = await generateRolPago({
+          rucAccountId: req.authSession!.rucAccountId,
+          periodoClave: String(body.periodoClave || '').trim(),
+          fechaPago: typeof body.fechaPago === 'string' ? body.fechaPago : undefined,
+          sbuVigente: body.sbuVigente ? Number(body.sbuVigente) : undefined,
+          novedades: body.novedades,
+          contabilizar: body.contabilizar !== false,
+          actorUserId: req.authSession!.userId,
+        });
+        res.status(result.duplicated ? 200 : 201).json(result);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'No se pudo generar el rol de pagos.';
+        sendErpError(res, err, msg);
+      }
+    }
+  );
+
+  app.get('/api/erp/nomina/parametros', requireAuth, requireNominaPlan, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const anioParam = req.query.anio ? Number(req.query.anio) : undefined;
+      if (anioParam && Number.isInteger(anioParam)) {
+        const item = await getLaborParamsForYear(anioParam);
+        res.json({ item });
+        return;
+      }
+      const items = await listParametrosLaborales();
+      res.json({ items });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'No se pudieron consultar los parámetros laborales.';
+      sendErpError(res, err, msg);
+    }
+  });
+
+  // --- Bancos y Conciliación Bancaria ---
+  app.get('/api/erp/bancos/cuentas', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const items = await listCuentasBancarias(req.authSession!.rucAccountId);
+      res.json({ items });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'No se pudieron cargar las cuentas bancarias.';
+      sendErpError(res, err, msg);
+    }
+  });
+
+  app.post(
+    '/api/erp/bancos/cuentas',
+    requireAuth,
+    requireRole('OWNER', 'ADMIN', 'ACCOUNTANT'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const cuenta = await createCuentaBancaria(req.authSession!.rucAccountId, req.body || {});
+        res.json({ cuenta });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'No se pudo registrar la cuenta bancaria.';
+        sendErpError(res, err, msg);
+      }
+    }
+  );
+
+  app.get('/api/erp/bancos/cuentas/:ctaId/movimientos', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const ctaId = Number(req.params.ctaId);
+    if (!Number.isInteger(ctaId) || ctaId <= 0) {
+      res.status(400).json({ error: 'ID de cuenta inválido.' });
+      return;
+    }
+    try {
+      const items = await listMovimientosBancarios(
+        req.authSession!.rucAccountId,
+        ctaId,
+        typeof req.query.periodo === 'string' ? req.query.periodo : undefined
+      );
+      res.json({ items });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Error al consultar movimientos bancarios.';
+      sendErpError(res, err, msg);
+    }
+  });
+
+  app.post(
+    '/api/erp/bancos/cuentas/:ctaId/extractos',
+    requireAuth,
+    requireRole('OWNER', 'ADMIN', 'ACCOUNTANT'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const ctaId = Number(req.params.ctaId);
+      if (!Number.isInteger(ctaId) || ctaId <= 0) {
+        res.status(400).json({ error: 'ID de cuenta bancaria inválido.' });
+        return;
+      }
+      try {
+        const body = req.body || {};
+        const formato = String(body.formato || 'CSV').toUpperCase() as 'CSV' | 'XLSX' | 'OFX' | 'MANUAL';
+        const movs =
+          formato === 'OFX' && typeof body.ofxText === 'string'
+            ? parseOfxStatementText(body.ofxText)
+            : Array.isArray(body.movimientos)
+              ? body.movimientos
+              : [];
+        const result = await importExtractoBancario({
+          rucAccountId: req.authSession!.rucAccountId,
+          cuentaBancariaId: ctaId,
+          periodoClave: String(body.periodoClave || '').trim(),
+          formato: ['CSV', 'XLSX', 'OFX', 'MANUAL'].includes(formato) ? formato : 'CSV',
+          nombreArchivo: String(body.nombreArchivo || 'extracto.csv'),
+          saldoInicial: body.saldoInicial !== undefined ? Number(body.saldoInicial) : undefined,
+          saldoFinal: body.saldoFinal !== undefined ? Number(body.saldoFinal) : undefined,
+          rawContentForHash: typeof body.ofxText === 'string' ? body.ofxText : body.rawContentForHash,
+          movimientos: movs,
+          actorUserId: req.authSession!.userId,
+        });
+        res.json(result);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'No se pudo importar el extracto bancario.';
+        sendErpError(res, err, msg);
+      }
+    }
+  );
+
+  app.get('/api/erp/bancos/conciliaciones', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const ctaId = req.query.cuentaBancariaId ? Number(req.query.cuentaBancariaId) : undefined;
+      const items = await listConciliacionesBancarias(req.authSession!.rucAccountId, ctaId);
+      res.json({ items });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Error al consultar conciliaciones.';
+      sendErpError(res, err, msg);
+    }
+  });
+
+  app.post(
+    '/api/erp/bancos/conciliaciones/auto',
+    requireAuth,
+    requireRole('OWNER', 'ADMIN', 'ACCOUNTANT'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const body = req.body || {};
+        const result = await runAutoConciliacionBancaria({
+          rucAccountId: req.authSession!.rucAccountId,
+          cuentaBancariaId: Number(body.cuentaBancariaId),
+          periodoClave: String(body.periodoClave || '').trim(),
+          saldoBancoReportado: Number(body.saldoBancoReportado || 0),
+          actorUserId: req.authSession!.userId,
+        });
+        res.json(result);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Error al ejecutar conciliación automática.';
+        sendErpError(res, err, msg);
+      }
+    }
+  );
+
+  app.post(
+    '/api/erp/bancos/conciliaciones/:id/ajuste',
+    requireAuth,
+    requireRole('OWNER', 'ADMIN', 'ACCOUNTANT'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'ID de conciliación inválido.' });
+        return;
+      }
+      try {
+        const result = await registerBankAdjustmentAsiento({
+          rucAccountId: req.authSession!.rucAccountId,
+          conciliacionId: id,
+          movimientoBancarioId: Number(req.body?.movimientoBancarioId),
+          cuentaContrapartidaCodigo: String(req.body?.cuentaContrapartidaCodigo || '6.02.01.01'),
+          actorUserId: req.authSession!.userId,
+        });
+        res.json(result);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'No se pudo registrar el ajuste bancario.';
+        sendErpError(res, err, msg);
+      }
+    }
+  );
+
+  app.post(
+    '/api/erp/bancos/conciliaciones/:id/cerrar',
+    requireAuth,
+    requireRole('OWNER', 'ADMIN', 'ACCOUNTANT'),
+    async (req: AuthenticatedRequest, res: Response) => {
+      const id = Number(req.params.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'ID de conciliación inválido.' });
+        return;
+      }
+      try {
+        const result = await closeConciliacionBancaria({
+          rucAccountId: req.authSession!.rucAccountId,
+          conciliacionId: id,
+          actorUserId: req.authSession!.userId,
+        });
+        res.json({ conciliacion: result });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'No se pudo cerrar la conciliación.';
+        sendErpError(res, err, msg);
+      }
+    }
+  );
+
+  // --- Cuota Plan SaaS ---
+  app.get('/api/erp/plan/cuota', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const cuota = await getMonthlyTicketQuotaStatus(req.authSession!.rucAccountId);
+      res.json(cuota);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'No se pudo consultar la cuota del plan.';
+      sendErpError(res, err, msg);
+    }
+  });
 
   await ensurePlatformTables().catch((err) => {
     console.warn('Warning ensuring platform tables on boot:', err);

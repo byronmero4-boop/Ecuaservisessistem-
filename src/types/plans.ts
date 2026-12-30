@@ -20,6 +20,8 @@ export interface PlanModules {
   declaracionIva: boolean;
   ats: boolean;
   contabilidad: boolean;
+  cartera: boolean;
+  nomina: boolean;
   reportes: boolean;
   portalMultiempresa: boolean;
 }
@@ -81,7 +83,9 @@ export const PLAN_MODULE_LABELS: Record<PlanModuleKey, { label: string; group: s
   declaracionIva: { label: 'Declaración de IVA (F104)', group: 'Tributario' },
   ats: { label: 'ATS (XML)', group: 'Tributario' },
   contabilidad: { label: 'Contabilidad Completa NIIF', group: 'Corporativo' },
-  portalMultiempresa: { label: 'Portal Multiempresa', group: 'Contador' },
+  cartera: { label: 'Cartera CxC / CxP', group: 'Empresas' },
+  nomina: { label: 'Nómina y Talento Humano (IESS)', group: 'Empresas' },
+  portalMultiempresa: { label: 'Portal de Cuentas / Multiempresa', group: 'Empresas' },
 };
 
 export const PLAN_MODULE_KEYS: PlanModuleKey[] = [
@@ -97,6 +101,8 @@ export const PLAN_MODULE_KEYS: PlanModuleKey[] = [
   'declaracionIva',
   'ats',
   'contabilidad',
+  'cartera',
+  'nomina',
   'portalMultiempresa',
 ];
 
@@ -129,6 +135,8 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
       declaracionIva: false,
       ats: false,
       contabilidad: false,
+      cartera: false,
+      nomina: false,
       reportes: true,
       portalMultiempresa: false,
     },
@@ -161,6 +169,8 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
       declaracionIva: true,
       ats: true,
       contabilidad: false,
+      cartera: true,
+      nomina: false,
       reportes: true,
       portalMultiempresa: false,
     },
@@ -180,6 +190,7 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
       'Libro Diario, Mayor y Balance de Comprobación',
       'Conciliación Bancaria con importación CSV',
       'Balance General, Estado de Resultados, Flujo de Efectivo e Indicadores',
+      'Nómina y Talento Humano (IESS, roles y provisiones)',
     ],
     defaultModules: {
       facturas: true,
@@ -193,6 +204,8 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
       declaracionIva: true,
       ats: true,
       contabilidad: true,
+      cartera: true,
+      nomina: true,
       reportes: true,
       portalMultiempresa: false,
     },
@@ -227,6 +240,8 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
       declaracionIva: true,
       ats: true,
       contabilidad: true,
+      cartera: true,
+      nomina: true,
       reportes: true,
       portalMultiempresa: true,
     },
@@ -393,8 +408,10 @@ export function resolveEffectivePlan(issuer: Partial<IssuerConfig> | null | unde
         declaracionIva: true,
         ats: true,
         contabilidad: issuer?.contabilidadCompleta === true,
+        cartera: true,
+        nomina: issuer?.contabilidadCompleta === true,
         reportes: true,
-        portalMultiempresa: true,
+        portalMultiempresa: false,
       },
     };
   }
@@ -615,6 +632,12 @@ export function isSectionAllowedByPlan(
       return modules.ats;
     case 'contabilidad':
       return modules.contabilidad;
+    case 'cartera':
+      return modules.cartera;
+    case 'nomina':
+      return modules.nomina;
+    case 'portal-multiempresa':
+      return modules.portalMultiempresa;
     case 'reportes':
       return modules.reportes;
     default:

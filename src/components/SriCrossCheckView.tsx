@@ -22,6 +22,7 @@ import {
   parseSriUploadFiles,
 } from '../utils/sriImportParser';
 import { PhysicalDocModal } from './PhysicalDocModal';
+import { PurchaseAtsExcelModal } from './PurchaseAtsExcelModal';
 
 interface SriCrossCheckViewProps {
   comprobantesEmitidos: Comprobante[];
@@ -30,6 +31,7 @@ interface SriCrossCheckViewProps {
   onImportRecibidos: (
     records: ComprobanteRecibido[]
   ) => { added: number; updated?: number; duplicates: number };
+  onBatchUpdateRecibidos?: (records: ComprobanteRecibido[]) => void;
   onDeleteRecibido: (id: string) => void;
   onClearRecibidos: () => void;
   onViewVenta: (doc: Comprobante) => void;
@@ -44,6 +46,7 @@ export function SriCrossCheckView({
   recibidos,
   issuerRuc = '',
   onImportRecibidos,
+  onBatchUpdateRecibidos,
   onDeleteRecibido,
   onClearRecibidos,
   onViewVenta,
@@ -53,6 +56,7 @@ export function SriCrossCheckView({
   const [tab, setTab] = useState<CruceTab>('resumen');
   const [originFilter, setOriginFilter] = useState<OriginFilter>('ALL');
   const [physicalOpen, setPhysicalOpen] = useState(false);
+  const [excelAtsOpen, setExcelAtsOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
@@ -358,6 +362,14 @@ export function SriCrossCheckView({
           </button>
           <button
             type="button"
+            onClick={() => setExcelAtsOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-md border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-medium text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
+          >
+            <FileSpreadsheet className="h-3.5 w-3.5" />
+            Excel ATS
+          </button>
+          <button
+            type="button"
             onClick={() =>
               exportReceivedCsv(
                 analysis.recInRange,
@@ -434,14 +446,26 @@ export function SriCrossCheckView({
 
       {feedback && (
         <div
-          className={`flex items-center gap-2 rounded-md border px-4 py-2.5 text-xs ${
+          className={`flex flex-wrap items-center justify-between gap-2 rounded-md border px-4 py-2.5 text-xs ${
             feedback.type === 'ok'
               ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
               : 'border-red-200 bg-red-50 text-red-800'
           }`}
         >
-          <CheckCircle2 className="h-4 w-4 shrink-0" />
-          <span>{feedback.text}</span>
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            <span>{feedback.text}</span>
+          </div>
+          {feedback.type === 'ok' && analysis.compras.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setExcelAtsOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5" />
+              Clasificar en Excel ATS
+            </button>
+          )}
         </div>
       )}
 
@@ -1139,6 +1163,23 @@ export function SriCrossCheckView({
             });
           }
           return res;
+        }}
+      />
+
+      <PurchaseAtsExcelModal
+        open={excelAtsOpen}
+        purchasesToExport={analysis.recInRange}
+        allRecibidos={recibidos}
+        exportLabel={`${dateFrom || 'inicio'}_${dateTo || 'fin'}`}
+        onClose={() => setExcelAtsOpen(false)}
+        onApplyUpdates={(updatedRecords) => {
+          if (onBatchUpdateRecibidos) {
+            onBatchUpdateRecibidos(updatedRecords);
+          }
+          setFeedback({
+            type: 'ok',
+            text: `Se actualizaron ${updatedRecords.length} compra(s) desde Excel (clasificación crédito IVA / costo-gasto y forma de pago). Ya están sincronizadas con Compras, F104 y ATS.`,
+          });
         }}
       />
     </div>

@@ -34,6 +34,7 @@ import {
 } from '../utils/accountingExports';
 import { ConciliacionBancariaPanel } from './ConciliacionBancariaPanel';
 import { EstadosFinancierosPanel } from './EstadosFinancierosPanel';
+import { ErpCompliancePanel } from './ErpCompliancePanel';
 
 interface ContabilidadViewProps {
   issuer: IssuerConfig;
@@ -42,7 +43,7 @@ interface ContabilidadViewProps {
   onSaveContabilidad: (next: ContabilidadData) => void;
 }
 
-type AccountingTab = 'diario' | 'mayor' | 'plan' | 'conciliacion' | 'estados';
+type AccountingTab = 'diario' | 'mayor' | 'plan' | 'conciliacion' | 'estados' | 'erp';
 
 const EMPTY_LINE = (): AsientoLinea => ({
   id: `ln-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -315,6 +316,7 @@ export function ContabilidadView({
               { id: 'plan', label: 'Plan de cuentas' },
               { id: 'conciliacion', label: 'Conciliación bancaria' },
               { id: 'estados', label: 'Estados financieros' },
+              { id: 'erp', label: 'Control ERP & SRI' },
             ] as { id: AccountingTab; label: string }[]
           ).map((t) => (
             <button
@@ -800,6 +802,9 @@ export function ContabilidadView({
           onChangeParams={onSaveContabilidad}
         />
       )}
+
+      {/* Tab 6: Control ERP, Períodos, Motor XML/ZIP, Validador ATS/F103/F104 y Bancos BD */}
+      {tab === 'erp' && <ErpCompliancePanel />}
 
       {/* New Journal Entry Modal */}
       {entryModalOpen && (

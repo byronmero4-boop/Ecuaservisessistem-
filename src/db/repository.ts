@@ -21,6 +21,7 @@ import {
   sessions,
   users,
 } from './schema.ts';
+import { provisionTenantAccountingDefaults } from './accountingRepository.ts';
 import {
   decryptVaultSecret,
   encryptVaultSecret,
@@ -456,12 +457,105 @@ function dedupeRecibidosForUniqueIndexes(items: ComprobanteRecibido[]): Comproba
   return out;
 }
 
+function resolveIvaTarifaFromCodigo(codigo: string): string {
+  switch (codigo) {
+    case '4':
+      return '15.00';
+    case '5':
+      return '5.00';
+    case '2':
+      return '12.00';
+    default:
+      return '0.00';
+  }
+}
+
+function buildClientDbRow(rucAccountId: number, c: Client): typeof clients.$inferInsert {
+  const fixed = normalizeClientLeadingZero(c).client;
+  return {
+    rucAccountId,
+    externalId: fixed.id,
+    identificacion: fixed.identificacion || '',
+    tipoIdentificacion: fixed.tipoIdentificacion ? fixed.tipoIdentificacion.slice(0, 2) : null,
+    razonSocial: fixed.razonSocial ? fixed.razonSocial.trim() : null,
+    email: fixed.email ? fixed.email.trim() : null,
+    esCliente: true,
+    esProveedor: false,
+    diasCredito: 0,
+    payload: fixed,
+    updatedAt: new Date(),
+  };
+}
+
+function buildProductDbRow(rucAccountId: number, p: Product): typeof products.$inferInsert {
+  const rawIva = String(p.ivaCodigo || '4');
+  const ivaCodigo = ['0', '2', '4', '5', '6', '7'].includes(rawIva) ? rawIva : '4';
+  const managesInv = p.manejaInventario !== false;
+  const tipoItem = managesInv ? 'BIEN' : 'SERVICIO';
+  return {
+    rucAccountId,
+    externalId: p.id,
+    codigoPrincipal: p.codigoPrincipal || '',
+    descripcion: p.descripcion ? p.descripcion.trim() : null,
+    tipoItem,
+    ivaCodigo,
+    ivaTarifa: resolveIvaTarifaFromCodigo(ivaCodigo),
+    precioUnitario: toNumericString(Math.max(Number(p.precioUnitario || 0), 0), 4),
+    costoPromedio: toNumericString(Math.max(Number(p.costoPromedio || 0), 0), 6),
+    manejaInventario: managesInv,
+    payload: p,
+    updatedAt: new Date(),
+  };
+}
+
+async function insertClientsCompat(
+  tx: TxExecutor,
+  rucAccountId: number,
+  rows: Client[]
+): Promise<void> {
+  if (rows.length === 0) return;
+  const caps = await getSchemaCapabilities();
+  if (caps.hasClientErpCols) {
+    await tx.insert(clients).values(rows.map((c) => buildClientDbRow(rucAccountId, c)));
+    return;
+  }
+  // Pre-migration fallback: insert only base columns that exist before ERP migration
+  for (const c of rows) {
+    const fixed = normalizeClientLeadingZero(c).client;
+    await tx.execute(sql`
+      INSERT INTO clients (ruc_account_id, external_id, identificacion, payload)
+      VALUES (${rucAccountId}, ${fixed.id}, ${fixed.identificacion || ''}, ${JSON.stringify(fixed)}::jsonb)
+    `);
+  }
+}
+
+async function insertProductsCompat(
+  tx: TxExecutor,
+  rucAccountId: number,
+  rows: Product[]
+): Promise<void> {
+  if (rows.length === 0) return;
+  const caps = await getSchemaCapabilities();
+  if (caps.hasProductErpCols) {
+    await tx.insert(products).values(rows.map((p) => buildProductDbRow(rucAccountId, p)));
+    return;
+  }
+  // Pre-migration fallback: insert only base columns that exist before ERP migration
+  for (const p of rows) {
+    await tx.execute(sql`
+      INSERT INTO products (ruc_account_id, external_id, codigo_principal, payload)
+      VALUES (${rucAccountId}, ${p.id}, ${p.codigoPrincipal || ''}, ${JSON.stringify(p)}::jsonb)
+    `);
+  }
+}
+
 async function syncRecibidoRetencionesTx(
   tx: TxExecutor,
   rucAccountId: number,
   insertedRows: { id: number; payload: ComprobanteRecibido }[]
 ): Promise<void> {
   const retRows: (typeof comprobanteRetenciones.$inferInsert)[] = [];
+  const seenKeys = new Set<string>();
   for (const row of insertedRows) {
     const r = row.payload;
     if (r.tipo !== '07' || !Array.isArray(r.detallesRetencion) || r.detallesRetencion.length === 0) {
@@ -472,6 +566,22 @@ async function syncRecibidoRetencionesTx(
     const periodoFiscal = normalizePeriodoFiscalFromDate(fechaIso);
     for (const d of r.detallesRetencion) {
       const codImp = d.codigo === '1' || d.codigo === '2' || d.codigo === '6' ? d.codigo : '1';
+      const codRet = String(d.codigoRetencion || '312').slice(0, 10);
+      const baseStr = toNumericString(d.baseImponible, 2);
+      const valStr = toNumericString(d.valorRetenido, 2);
+      const numSust = d.numDocSustento ? d.numDocSustento.slice(0, 17) : null;
+      const dedupeKey = [
+        rucAccountId,
+        'RECIBIDA',
+        clave || `REC:${row.id}`,
+        codImp,
+        codRet,
+        numSust || '',
+        baseStr,
+        valStr,
+      ].join('|');
+      if (seenKeys.has(dedupeKey)) continue;
+      seenKeys.add(dedupeKey);
       retRows.push({
         rucAccountId,
         direccion: 'RECIBIDA',
@@ -479,19 +589,19 @@ async function syncRecibidoRetencionesTx(
         recibidoId: row.id,
         claveAcceso: clave,
         codigoImpuesto: codImp,
-        codigoRetencion: String(d.codigoRetencion || '312').slice(0, 10),
-        baseImponible: toNumericString(d.baseImponible, 2),
+        codigoRetencion: codRet,
+        baseImponible: baseStr,
         porcentajeRetener: toNumericString(Math.min(Math.max(Number(d.porcentaje || 0), 0), 100), 2),
-        valorRetenido: toNumericString(d.valorRetenido, 2),
+        valorRetenido: valStr,
         codDocSustento: '01',
-        numDocSustento: d.numDocSustento ? d.numDocSustento.slice(0, 17) : null,
+        numDocSustento: numSust,
         fechaEmisionSustento: parseSafeDateISO(d.fechaEmisionDocSustento),
         periodoFiscal,
       });
     }
   }
   if (retRows.length > 0) {
-    await tx.insert(comprobanteRetenciones).values(retRows);
+    await tx.insert(comprobanteRetenciones).values(retRows).onConflictDoNothing();
   }
 }
 
@@ -970,8 +1080,23 @@ async function loadFullPayloadByAccount(
     adjRows,
     certInfo,
   ] = await Promise.all([
-    db.select().from(clients).where(eq(clients.rucAccountId, account.id)).orderBy(asc(clients.id)),
-    db.select().from(products).where(eq(products.rucAccountId, account.id)).orderBy(asc(products.id)),
+    db
+      .select({
+        id: clients.id,
+        rucAccountId: clients.rucAccountId,
+        identificacion: clients.identificacion,
+        payload: clients.payload,
+      })
+      .from(clients)
+      .where(eq(clients.rucAccountId, account.id))
+      .orderBy(asc(clients.id)),
+    db
+      .select({
+        payload: products.payload,
+      })
+      .from(products)
+      .where(eq(products.rucAccountId, account.id))
+      .orderBy(asc(products.id)),
     db
       .select()
       .from(comprobantes)
@@ -1364,26 +1489,12 @@ export async function registerIndependentAccount(input: {
 
       const clientRows = dedupeByKey(input.clients || [], (c) => c.id);
       if (clientRows.length > 0) {
-        await tx.insert(clients).values(
-          clientRows.map((c) => ({
-            rucAccountId: created.id,
-            externalId: c.id,
-            identificacion: c.identificacion || '',
-            payload: c,
-          }))
-        );
+        await insertClientsCompat(tx, created.id, clientRows);
       }
 
       const productRows = dedupeByKey(input.products || [], (p) => p.id);
       if (productRows.length > 0) {
-        await tx.insert(products).values(
-          productRows.map((p) => ({
-            rucAccountId: created.id,
-            externalId: p.id,
-            codigoPrincipal: p.codigoPrincipal || '',
-            payload: p,
-          }))
-        );
+        await insertProductsCompat(tx, created.id, productRows);
       }
 
       const compRows = dedupeComprobantesForUniqueIndexes(input.comprobantes || []);
@@ -1423,6 +1534,10 @@ export async function registerIndependentAccount(input: {
       }
 
       return { account: created, owner: ownerRow };
+    });
+
+    await provisionTenantAccountingDefaults(account.id).catch((seedErr) => {
+      console.warn('No se pudo sembrar contabilidad base al registrar empresa:', seedErr);
     });
 
     const { token } = await createSessionForAccount(account.id, owner.id, input.sessionMeta);
@@ -1758,26 +1873,12 @@ export async function enterDemoAccount(
 
         const clientRows = dedupeByKey(seed.clients || [], (c) => c.id);
         if (clientRows.length > 0) {
-          await tx.insert(clients).values(
-            clientRows.map((c) => ({
-              rucAccountId: created.id,
-              externalId: c.id,
-              identificacion: c.identificacion || '',
-              payload: c,
-            }))
-          );
+          await insertClientsCompat(tx, created.id, clientRows);
         }
 
         const productRows = dedupeByKey(seed.products || [], (p) => p.id);
         if (productRows.length > 0) {
-          await tx.insert(products).values(
-            productRows.map((p) => ({
-              rucAccountId: created.id,
-              externalId: p.id,
-              codigoPrincipal: p.codigoPrincipal || '',
-              payload: p,
-            }))
-          );
+          await insertProductsCompat(tx, created.id, productRows);
         }
 
         const compRows = dedupeComprobantesForUniqueIndexes(seed.comprobantes || []);
@@ -1806,6 +1907,9 @@ export async function enterDemoAccount(
         }
 
         return created;
+      });
+      await provisionTenantAccountingDefaults(account.id).catch((seedErr) => {
+        console.warn('No se pudo sembrar contabilidad base en empresa demo:', seedErr);
       });
     } else {
       await db
@@ -1863,14 +1967,7 @@ export async function replaceWorkspaceSliceById(
           );
           await tx.delete(clients).where(eq(clients.rucAccountId, rucAccountId));
           if (valid.length > 0) {
-            await tx.insert(clients).values(
-              valid.map((c) => ({
-                rucAccountId,
-                externalId: c.id,
-                identificacion: c.identificacion || '',
-                payload: c,
-              }))
-            );
+            await insertClientsCompat(tx, rucAccountId, valid);
           }
           break;
         }
@@ -1883,14 +1980,7 @@ export async function replaceWorkspaceSliceById(
             .where(eq(inventarioMovimientos.rucAccountId, rucAccountId));
           await tx.delete(products).where(eq(products.rucAccountId, rucAccountId));
           if (valid.length > 0) {
-            await tx.insert(products).values(
-              valid.map((p) => ({
-                rucAccountId,
-                externalId: p.id,
-                codigoPrincipal: p.codigoPrincipal || '',
-                payload: p,
-              }))
-            );
+            await insertProductsCompat(tx, rucAccountId, valid);
             const prodMap = await resolveProductIdMap(tx, rucAccountId);
             const movRows = await tx
               .select({ id: inventarioMovimientos.id, payload: inventarioMovimientos.payload })
@@ -2176,14 +2266,7 @@ export async function replaceFullWorkspaceById(
         );
         await tx.delete(clients).where(eq(clients.rucAccountId, rucAccountId));
         if (valid.length > 0) {
-          await tx.insert(clients).values(
-            valid.map((c) => ({
-              rucAccountId,
-              externalId: c.id,
-              identificacion: c.identificacion || '',
-              payload: c,
-            }))
-          );
+          await insertClientsCompat(tx, rucAccountId, valid);
         }
       }
       if (Array.isArray(payload.products)) {
@@ -2194,14 +2277,7 @@ export async function replaceFullWorkspaceById(
           .where(eq(inventarioMovimientos.rucAccountId, rucAccountId));
         await tx.delete(products).where(eq(products.rucAccountId, rucAccountId));
         if (valid.length > 0) {
-          await tx.insert(products).values(
-            valid.map((p) => ({
-              rucAccountId,
-              externalId: p.id,
-              codigoPrincipal: p.codigoPrincipal || '',
-              payload: p,
-            }))
-          );
+          await insertProductsCompat(tx, rucAccountId, valid);
         }
       }
       if (Array.isArray(payload.comprobantes)) {

@@ -7,6 +7,8 @@ export interface DbSchemaCapabilities {
   hasBodegasTable: boolean;
   hasInvBodegaCols: boolean;
   hasUsersRucCol: boolean;
+  hasClientErpCols: boolean;
+  hasProductErpCols: boolean;
 }
 
 let cachedCaps: DbSchemaCapabilities | null = null;
@@ -25,6 +27,8 @@ export async function getSchemaCapabilities(forceRefresh = false): Promise<DbSch
     hasBodegasTable: true,
     hasInvBodegaCols: true,
     hasUsersRucCol: false,
+    hasClientErpCols: false,
+    hasProductErpCols: false,
   };
 
   try {
@@ -38,6 +42,8 @@ export async function getSchemaCapabilities(forceRefresh = false): Promise<DbSch
             OR (table_name = 'p12_vault' AND column_name IN ('subject_name', 'issuer_name', 'ruc_detected', 'valid_from', 'uploaded_at'))
             OR (table_name = 'inventario_movimientos' AND column_name IN ('bodega_id', 'bodega_destino_id'))
             OR (table_name = 'users' AND column_name = 'ruc')
+            OR (table_name = 'clients' AND column_name IN ('tipo_identificacion', 'razon_social', 'email', 'es_cliente', 'es_proveedor', 'dias_credito', 'updated_at'))
+            OR (table_name = 'products' AND column_name IN ('descripcion', 'tipo_item', 'iva_codigo', 'iva_tarifa', 'precio_unitario', 'costo_promedio', 'maneja_inventario', 'updated_at'))
           )
       `),
       pool.query<{ exists: boolean }>(`
@@ -63,6 +69,23 @@ export async function getSchemaCapabilities(forceRefresh = false): Promise<DbSch
         has('inventario_movimientos', 'bodega_id') &&
         has('inventario_movimientos', 'bodega_destino_id'),
       hasUsersRucCol: has('users', 'ruc'),
+      hasClientErpCols:
+        has('clients', 'tipo_identificacion') &&
+        has('clients', 'razon_social') &&
+        has('clients', 'email') &&
+        has('clients', 'es_cliente') &&
+        has('clients', 'es_proveedor') &&
+        has('clients', 'dias_credito') &&
+        has('clients', 'updated_at'),
+      hasProductErpCols:
+        has('products', 'descripcion') &&
+        has('products', 'tipo_item') &&
+        has('products', 'iva_codigo') &&
+        has('products', 'iva_tarifa') &&
+        has('products', 'precio_unitario') &&
+        has('products', 'costo_promedio') &&
+        has('products', 'maneja_inventario') &&
+        has('products', 'updated_at'),
     };
     return cachedCaps;
   } catch {
