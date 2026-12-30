@@ -311,10 +311,17 @@ export async function upsertEmpleado(
     activo?: boolean;
   }
 ) {
-  const ident = input.identificacion.trim();
+  const ident = typeof input.identificacion === 'string' ? input.identificacion.trim() : '';
+  const nombres = typeof input.nombres === 'string' ? input.nombres.trim() : '';
+  const apellidos = typeof input.apellidos === 'string' ? input.apellidos.trim() : '';
+  const email = typeof input.email === 'string' ? input.email.trim() || null : null;
+  const cargo = (typeof input.cargo === 'string' ? input.cargo.trim() : '') || 'COLABORADOR';
+  const bancoNombre = typeof input.bancoNombre === 'string' ? input.bancoNombre.trim() || null : null;
+  const tipoCuenta = typeof input.tipoCuenta === 'string' ? input.tipoCuenta.trim() || null : null;
+  const numeroCuenta = typeof input.numeroCuenta === 'string' ? input.numeroCuenta.trim() || null : null;
   const sueldo = round2(Number(input.sueldoBase || 0));
-  if (!ident || !input.nombres.trim() || !input.apellidos.trim() || sueldo <= 0) {
-    throw new Error('DATOS_EMPLEADO_INVALIDOS');
+  if (!ident || !nombres || !apellidos || sueldo <= 0) {
+    throw new Error('DATOS_EMPLEADO_INVALIDOS: identificacion, nombres, apellidos y sueldoBase > 0 son requeridos.');
   }
   const fechaIng = parseSafeDateISO(input.fechaIngreso) || new Date().toISOString().slice(0, 10);
   const fechaSal = parseSafeDateISO(input.fechaSalida);
@@ -324,43 +331,43 @@ export async function upsertEmpleado(
     .values({
       rucAccountId,
       identificacion: ident.slice(0, 20),
-      tipoIdentificacion: (input.tipoIdentificacion || '05').slice(0, 2),
-      nombres: input.nombres.trim(),
-      apellidos: input.apellidos.trim(),
-      email: input.email?.trim() || null,
+      tipoIdentificacion: (typeof input.tipoIdentificacion === 'string' ? input.tipoIdentificacion : '05').slice(0, 2),
+      nombres,
+      apellidos,
+      email,
       fechaIngreso: fechaIng,
       fechaSalida: fechaSal,
-      tipoContrato: (input.tipoContrato || 'INDEFINIDO').slice(0, 24),
-      cargo: (input.cargo || 'COLABORADOR').trim(),
+      tipoContrato: (typeof input.tipoContrato === 'string' ? input.tipoContrato : 'INDEFINIDO').slice(0, 24),
+      cargo,
       sueldoBase: toNumericString(sueldo, 2),
       acumulaXiii: input.acumulaXiii !== false,
       acumulaXiv: input.acumulaXiv !== false,
       acumulaFondoReserva: input.acumulaFondoReserva !== false,
       aplicaFondoReserva: Boolean(input.aplicaFondoReserva),
-      bancoNombre: input.bancoNombre?.trim() || null,
-      tipoCuenta: input.tipoCuenta?.trim() || null,
-      numeroCuenta: input.numeroCuenta?.trim() || null,
+      bancoNombre,
+      tipoCuenta,
+      numeroCuenta,
       activo: input.activo !== false,
       updatedAt: new Date(),
     })
     .onConflictDoUpdate({
       target: [empleados.rucAccountId, empleados.identificacion],
       set: {
-        nombres: input.nombres.trim(),
-        apellidos: input.apellidos.trim(),
-        email: input.email?.trim() || null,
+        nombres,
+        apellidos,
+        email,
         fechaIngreso: fechaIng,
         fechaSalida: fechaSal,
-        tipoContrato: (input.tipoContrato || 'INDEFINIDO').slice(0, 24),
-        cargo: (input.cargo || 'COLABORADOR').trim(),
+        tipoContrato: (typeof input.tipoContrato === 'string' ? input.tipoContrato : 'INDEFINIDO').slice(0, 24),
+        cargo,
         sueldoBase: toNumericString(sueldo, 2),
         acumulaXiii: input.acumulaXiii !== false,
         acumulaXiv: input.acumulaXiv !== false,
         acumulaFondoReserva: input.acumulaFondoReserva !== false,
         aplicaFondoReserva: Boolean(input.aplicaFondoReserva),
-        bancoNombre: input.bancoNombre?.trim() || null,
-        tipoCuenta: input.tipoCuenta?.trim() || null,
-        numeroCuenta: input.numeroCuenta?.trim() || null,
+        bancoNombre,
+        tipoCuenta,
+        numeroCuenta,
         activo: input.activo !== false,
         updatedAt: new Date(),
       },

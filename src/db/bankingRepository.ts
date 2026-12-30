@@ -53,8 +53,13 @@ export async function createCuentaBancaria(
     saldoInicial?: number;
   }
 ) {
+  const banco = typeof input.banco === 'string' ? input.banco.trim().toUpperCase() : '';
+  const numeroCuenta = typeof input.numeroCuenta === 'string' ? input.numeroCuenta.trim() : '';
+  if (!banco || !numeroCuenta) {
+    throw new Error('DATOS_CUENTA_BANCARIA_INVALIDOS: banco y numeroCuenta son requeridos.');
+  }
   await ensurePlanCuentasSeeded(rucAccountId);
-  const codigo = input.cuentaContableCodigo || '1.01.01.03';
+  const codigo = (typeof input.cuentaContableCodigo === 'string' && input.cuentaContableCodigo.trim()) || '1.01.01.03';
   const [cta] = await db
     .select({ id: planCuentas.id })
     .from(planCuentas)
@@ -66,10 +71,10 @@ export async function createCuentaBancaria(
     .insert(cuentasBancarias)
     .values({
       rucAccountId,
-      banco: input.banco.trim().toUpperCase(),
-      numeroCuenta: input.numeroCuenta.trim(),
+      banco,
+      numeroCuenta,
       tipoCuenta: input.tipoCuenta || 'CORRIENTE',
-      moneda: (input.moneda || 'USD').slice(0, 3).toUpperCase(),
+      moneda: (typeof input.moneda === 'string' ? input.moneda : 'USD').slice(0, 3).toUpperCase(),
       cuentaContableId: cta.id,
       saldoInicial: toNumericString(Number(input.saldoInicial || 0), 2),
       activa: true,

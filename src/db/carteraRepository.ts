@@ -115,32 +115,41 @@ export async function createManualCuentaDocumento(
     idempotencyKey?: string;
   }
 ) {
+  const tipoCartera = input.tipoCartera === 'CXP' ? 'CXP' : input.tipoCartera === 'CXC' ? 'CXC' : null;
+  if (!tipoCartera) throw new Error('TIPO_CARTERA_INVALIDO');
+  const numeroDocumento = typeof input.numeroDocumento === 'string' ? input.numeroDocumento.trim().slice(0, 40) : '';
+  const terceroIdentificacion =
+    typeof input.terceroIdentificacion === 'string' ? input.terceroIdentificacion.trim().slice(0, 20) : '';
+  const terceroNombre = typeof input.terceroNombre === 'string' ? input.terceroNombre.trim() : '';
+  if (!numeroDocumento || !terceroIdentificacion || !terceroNombre) {
+    throw new Error('DATOS_CARTERA_INVALIDOS: numeroDocumento, terceroIdentificacion y terceroNombre son requeridos.');
+  }
   const fechaEm = parseSafeDateISO(input.fechaEmision);
   const fechaVen = parseSafeDateISO(input.fechaVencimiento);
   if (!fechaEm || !fechaVen || fechaVen < fechaEm) throw new Error('FECHAS_CARTERA_INVALIDAS');
   const monto = round2(Number(input.montoOriginal || 0));
   if (monto <= 0) throw new Error('MONTO_INVALIDO');
   const idem =
-    input.idempotencyKey ||
-    `${input.tipoCartera}:MANUAL:${input.terceroIdentificacion}:${input.numeroDocumento}:${fechaEm}`;
+    (typeof input.idempotencyKey === 'string' && input.idempotencyKey.trim()) ||
+    `${tipoCartera}:MANUAL:${terceroIdentificacion}:${numeroDocumento}:${fechaEm}`;
 
   const [created] = await db
     .insert(cuentasDocumentos)
     .values({
       rucAccountId,
-      tipoCartera: input.tipoCartera,
-      origenTipo: input.origenTipo || 'MANUAL',
-      numeroDocumento: input.numeroDocumento.trim().slice(0, 40),
-      terceroIdentificacion: input.terceroIdentificacion.trim().slice(0, 20),
-      terceroNombre: input.terceroNombre.trim(),
+      tipoCartera,
+      origenTipo: input.origenTipo === 'SALDO_INICIAL' ? 'SALDO_INICIAL' : 'MANUAL',
+      numeroDocumento,
+      terceroIdentificacion,
+      terceroNombre,
       fechaEmision: fechaEm,
       fechaVencimiento: fechaVen,
-      moneda: (input.moneda || 'USD').slice(0, 3).toUpperCase(),
+      moneda: (typeof input.moneda === 'string' ? input.moneda : 'USD').slice(0, 3).toUpperCase(),
       montoOriginal: toNumericString(monto, 2),
       saldoPendiente: toNumericString(monto, 2),
       estado: 'PENDIENTE',
       idempotencyKey: idem,
-      notas: input.notas || null,
+      notas: typeof input.notas === 'string' ? input.notas : null,
     })
     .onConflictDoNothing()
     .returning();

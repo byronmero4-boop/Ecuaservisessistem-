@@ -46,20 +46,32 @@ export async function upsertReglaContable(
     activa?: boolean;
   }
 ) {
+  const nombre = typeof input.nombre === 'string' ? input.nombre.trim() : '';
+  const cuentaDebeCodigo = typeof input.cuentaDebeCodigo === 'string' ? input.cuentaDebeCodigo.trim() : '';
+  const cuentaHaberCodigo = typeof input.cuentaHaberCodigo === 'string' ? input.cuentaHaberCodigo.trim() : '';
+  if (!nombre || !cuentaDebeCodigo || !cuentaHaberCodigo) {
+    throw new Error('DATOS_REGLA_INVALIDOS: nombre, cuentaDebeCodigo y cuentaHaberCodigo son requeridos.');
+  }
+  const rucContraparte = typeof input.rucContraparte === 'string' ? input.rucContraparte.trim() || null : null;
+  const codigoProducto = typeof input.codigoProducto === 'string' ? input.codigoProducto.trim() || null : null;
+  const sustentoTributario = typeof input.sustentoTributario === 'string' ? input.sustentoTributario.trim() || null : null;
+  const ivaCodigo = typeof input.ivaCodigo === 'string' ? input.ivaCodigo.trim() || null : null;
+  const codigoRetencion = typeof input.codigoRetencion === 'string' ? input.codigoRetencion.trim() || null : null;
+
   if (input.id) {
     const [updated] = await db
       .update(reglasContables)
       .set({
-        nombre: input.nombre.trim(),
+        nombre,
         prioridad: Number(input.prioridad || 100),
         ambito: input.ambito,
-        rucContraparte: input.rucContraparte?.trim() || null,
-        codigoProducto: input.codigoProducto?.trim() || null,
-        sustentoTributario: input.sustentoTributario?.trim() || null,
-        ivaCodigo: input.ivaCodigo?.trim() || null,
-        codigoRetencion: input.codigoRetencion?.trim() || null,
-        cuentaDebeCodigo: input.cuentaDebeCodigo.trim(),
-        cuentaHaberCodigo: input.cuentaHaberCodigo.trim(),
+        rucContraparte,
+        codigoProducto,
+        sustentoTributario,
+        ivaCodigo,
+        codigoRetencion,
+        cuentaDebeCodigo,
+        cuentaHaberCodigo,
         activa: input.activa !== false,
         updatedAt: new Date(),
       })
@@ -73,16 +85,16 @@ export async function upsertReglaContable(
     .insert(reglasContables)
     .values({
       rucAccountId,
-      nombre: input.nombre.trim(),
+      nombre,
       prioridad: Number(input.prioridad || 100),
       ambito: input.ambito,
-      rucContraparte: input.rucContraparte?.trim() || null,
-      codigoProducto: input.codigoProducto?.trim() || null,
-      sustentoTributario: input.sustentoTributario?.trim() || null,
-      ivaCodigo: input.ivaCodigo?.trim() || null,
-      codigoRetencion: input.codigoRetencion?.trim() || null,
-      cuentaDebeCodigo: input.cuentaDebeCodigo.trim(),
-      cuentaHaberCodigo: input.cuentaHaberCodigo.trim(),
+      rucContraparte,
+      codigoProducto,
+      sustentoTributario,
+      ivaCodigo,
+      codigoRetencion,
+      cuentaDebeCodigo,
+      cuentaHaberCodigo,
       activa: input.activa !== false,
     })
     .returning();
